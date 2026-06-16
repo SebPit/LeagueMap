@@ -13,7 +13,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
 from .geometry import CoordMapper
-from .view import build_render_items
+from .view import build_render_items, square_viewport
 
 _ALLY = QColor(70, 150, 255)
 _ENEMY = QColor(235, 70, 70)
@@ -37,23 +37,29 @@ class MapWindow(QWidget):
         self._max_age = max_age
         self.update()
 
-    def _mapper(self) -> CoordMapper:
-        w, h = self.width(), self.height()
-        return CoordMapper.from_corners([(0, 0), (w, 0), (w, h), (0, h)])
+    def _mapper(self, ox: int, oy: int, side: int) -> CoordMapper:
+        return CoordMapper.from_corners(
+            [(ox, oy), (ox + side, oy), (ox + side, oy + side), (ox, oy + side)]
+        )
 
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor(0, 0, 0))  # black letterbox bars
+
+        ox, oy, side = square_viewport(self.width(), self.height())
+        square = QRectF(ox, oy, side, side)
         if not self._bg.isNull():
-            p.drawPixmap(self.rect(), self._bg)
+            p.drawPixmap(square, self._bg, QRectF(self._bg.rect()))
         else:
-            p.fillRect(self.rect(), QColor(16, 18, 24))
+            p.fillRect(square, QColor(16, 18, 24))
 
         if self._ws is not None:
-            items = build_render_items(self._ws, self._mapper(), self._tracked, self._max_age)
-            radius = max(8, self.width() // 50)
+            items = build_render_items(self._ws, self._mapper(ox, oy, side), self._tracked, self._max_age)
+            radius = max(12, side // 30)
             font = QFont()
-            font.setPointSize(max(7, self.width() // 70))
+            font.setBold(True)
+            font.setPointSize(max(10, side // 42))
             p.setFont(font)
             for it in items:
                 x, y = it.map_px

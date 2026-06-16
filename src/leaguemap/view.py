@@ -23,6 +23,15 @@ class RenderItem:
 MIN_ALPHA = 0.25
 
 
+def square_viewport(width: int, height: int) -> tuple[int, int, int]:
+    """Largest centered square (ox, oy, side) fitting in a width x height window.
+
+    Used to keep the map square with black bars when the window is a rectangle.
+    """
+    side = min(width, height)
+    return ((width - side) // 2, (height - side) // 2, side)
+
+
 def format_age(age_seconds: float) -> str:
     """Human "last seen" label, e.g. 12 -> '12s', 65 -> '1m 05s'."""
     s = int(age_seconds)

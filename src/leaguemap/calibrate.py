@@ -10,7 +10,7 @@ from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-_ORDER = ["top-left", "top-right", "bottom-right", "bottom-left"]
+_ORDER = ["top-left", "bottom-right"]
 
 
 class CalibrationOverlay(QWidget):
@@ -35,11 +35,16 @@ class CalibrationOverlay(QWidget):
         gp = event.globalPosition()  # logical (device-independent) coords
         self._points.append((gp.x(), gp.y()))  # kept logical for drawing
         self.update()
-        if len(self._points) == 4:
-            # Convert to PHYSICAL pixels so they match mss screen capture under
-            # Windows display scaling (e.g. 125% -> devicePixelRatio 1.25).
+        if len(self._points) == 2:
+            # The minimap is square: derive 4 axis-aligned corners from the two
+            # opposite clicks (TL, BR), then convert to PHYSICAL pixels so they
+            # match mss capture under Windows display scaling (125% -> dpr 1.25).
+            (ax, ay), (bx, by) = self._points
+            x0, x1 = sorted((ax, bx))
+            y0, y1 = sorted((ay, by))
+            corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]  # TL, TR, BR, BL
             dpr = self.devicePixelRatioF()
-            physical = [(round(x * dpr), round(y * dpr)) for x, y in self._points]
+            physical = [(round(x * dpr), round(y * dpr)) for x, y in corners]
             self.corners_captured.emit(physical)
             self.close()
 
@@ -52,8 +57,8 @@ class CalibrationOverlay(QWidget):
         p.fillRect(self.rect(), QColor(0, 0, 0, 110))
         p.setPen(QColor(255, 255, 255))
         idx = len(self._points)
-        if idx < 4:
-            p.drawText(40, 50, f"Click the minimap {_ORDER[idx]} corner ({idx + 1}/4).  Esc to cancel.")
+        if idx < 2:
+            p.drawText(40, 50, f"Click the minimap {_ORDER[idx]} corner ({idx + 1}/2).  Esc to cancel.")
         p.setPen(QPen(QColor(0, 255, 120), 2))
         for x, y in self._points:
             local = self.mapFromGlobal(QPoint(int(x), int(y)))

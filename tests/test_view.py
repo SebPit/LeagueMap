@@ -46,6 +46,14 @@ def test_build_render_items_filters_to_tracked_and_projects_to_map_pixels():
     assert items["Zed"].alpha < 1.0  # faded with age
 
 
+def test_square_viewport_letterboxes_to_centered_square():
+    from leaguemap.view import square_viewport
+
+    assert square_viewport(800, 600) == (100, 0, 600)  # wide -> pillarbox
+    assert square_viewport(600, 800) == (0, 100, 600)   # tall -> letterbox
+    assert square_viewport(500, 500) == (0, 0, 500)
+
+
 def test_build_render_items_excludes_expired():
     ws = WorldState(
         game_time=200.0,

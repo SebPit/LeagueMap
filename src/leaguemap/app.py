@@ -196,7 +196,7 @@ def build_live_app(
         geometry is not None,
         geometry.capture_rect() if geometry else None,
     )
-    detector = Detector(model_path, conf=0.2)  # lower conf + roster mask -> better recall
+    detector = Detector(model_path, conf=0.45)  # higher conf + roster mask -> safer (fewer misclassifications)
     client = make_client()
     conn = {"in": False, "warned": False}
 
