@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
+from .gamestate import unit_key
+
 
 @dataclass(frozen=True)
 class Detection:
@@ -60,10 +62,11 @@ class StateManager:
         dead = set(dead_keys)
         seen: set[str] = set()
         for d in detections:
-            if d.champion_key in dead:
-                continue  # ignore detections of champions the API says are dead
-            seen.add(d.champion_key)
-            self._last[d.champion_key] = Sighting(
+            uk = unit_key(d.team, d.champion_key)
+            if uk in dead:
+                continue  # ignore detections of players the API says are dead
+            seen.add(uk)
+            self._last[uk] = Sighting(
                 champion_key=d.champion_key,
                 team=d.team,
                 world_xy=d.world_xy,

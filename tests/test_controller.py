@@ -8,6 +8,7 @@ loop is fully testable without Qt, a live game, or a real screen.
 import json
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 
@@ -19,6 +20,7 @@ from leaguemap.gamestate import parse_roster
 
 CORNERS = [(0, 0), (256, 0), (256, 256), (0, 256)]
 FRAME = np.zeros((256, 256, 3), dtype=np.uint8)
+cv2.circle(FRAME, (128, 128), 10, (0, 0, 255), 3)  # red ring -> Ahri reads as ENEMY
 
 
 def load_roster():
@@ -63,8 +65,8 @@ def test_controller_builds_engine_and_emits_worldstate_with_enemy_default_tracki
 
     assert len(roster_calls) == 1
     assert len(ws_calls) == 1
-    assert ws_calls[0].sightings["Ahri"].team == "ENEMY"
-    assert "Ahri" in c.tracked_keys  # default tracking = enemies
+    assert ws_calls[0].sightings["ENEMY:Ahri"].team == "ENEMY"
+    assert "ENEMY:Ahri" in c.tracked_keys  # default tracking = enemies
 
 
 def test_controller_skips_when_not_yet_calibrated():

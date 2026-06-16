@@ -40,15 +40,12 @@ def test_full_engine_produces_roster_world_positions_on_real_frame():
         corners_screen=[(0, 0), (w, 0), (w, h), (0, h)], canonical_size=256
     )
     roster = {"Amumu", "Aatrox", "Sivir", "Vladimir", "Kled"}
-    team_of = {"Amumu": "ALLY", "Aatrox": "ALLY", "Sivir": "ENEMY", "Vladimir": "ENEMY", "Kled": "ENEMY"}
 
-    engine = PerceptionEngine(
-        ImageCaptureSource([sample]), detector, geometry, team_of=team_of
-    )
+    engine = PerceptionEngine(ImageCaptureSource([sample]), detector, geometry)
     ws = engine.step(game_time=600.0, roster_keys=roster)
 
     assert ws is not None
-    found = set(ws.sightings)
+    found = {s.champion_key for s in ws.sightings.values()}
     assert found <= roster                          # roster mask holds end-to-end
     assert {"Amumu", "Aatrox", "Sivir"} <= found    # the confident ones come through
     for s in ws.sightings.values():

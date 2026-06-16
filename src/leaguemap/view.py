@@ -50,7 +50,7 @@ def build_render_items(world_state, mapper, tracked_keys, max_age: float) -> lis
         # Last-seen positions are the headline info, so they stay bright.
         items.append(
             RenderItem(
-                champion_key=key,
+                champion_key=s.champion_key,
                 team=s.team,
                 map_px=mapper.to_image(s.world_xy),
                 age_label=format_age(s.age_seconds),

@@ -17,8 +17,8 @@ def test_control_panel_defaults_to_tracking_enemies(qapp):
     panel.set_roster(_roster())
 
     selected = panel.selected_champions()
-    assert selected == {"Darius", "LeeSin", "Ahri", "Ezreal", "Nautilus"}  # the enemies
-    assert "Garen" not in selected  # allies present but unchecked
+    assert selected == {"ENEMY:Darius", "ENEMY:LeeSin", "ENEMY:Ahri", "ENEMY:Ezreal", "ENEMY:Nautilus"}
+    assert "ALLY:Garen" not in selected  # allies present but unchecked
 
 
 def test_control_panel_toggle_updates_selection(qapp):
@@ -26,9 +26,9 @@ def test_control_panel_toggle_updates_selection(qapp):
 
     panel = ControlPanel()
     panel.set_roster(_roster())
-    panel.set_champion_checked("Garen", True)
+    panel.set_champion_checked("ALLY:Garen", True)
 
-    assert "Garen" in panel.selected_champions()
+    assert "ALLY:Garen" in panel.selected_champions()
 
 
 def test_control_panel_max_age_reflects_slider(qapp):

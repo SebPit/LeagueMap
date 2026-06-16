@@ -7,30 +7,34 @@ and those champions fall back to the default.
 """
 from __future__ import annotations
 
+from .gamestate import unit_key
+
 
 def role_key(team_label: str, position: str) -> str:
     return f"{team_label}:{position}"
 
 
 def default_tracked_keys(roster, tracked_roles) -> set[str]:
-    """Champion keys to track this game given the saved role preferences."""
-    labels = roster.team_labels()
+    """Unit keys (team:champion) to track this game given the saved role prefs."""
     if not tracked_roles:
-        return {p.champion_key for p in roster.players if labels.get(p.champion_key) == "ENEMY"}
+        return {
+            unit_key(roster.label_of(p), p.champion_key)
+            for p in roster.players
+            if roster.label_of(p) == "ENEMY"
+        }
     wanted = set(tracked_roles)
     return {
-        p.champion_key
+        unit_key(roster.label_of(p), p.champion_key)
         for p in roster.players
-        if p.position and role_key(labels.get(p.champion_key, ""), p.position) in wanted
+        if p.position and role_key(roster.label_of(p), p.position) in wanted
     }
 
 
-def tracked_roles_of(roster, checked_keys) -> set[str]:
-    """The role keys covered by the currently-checked champions (to persist)."""
-    labels = roster.team_labels()
-    checked = set(checked_keys)
+def tracked_roles_of(roster, checked_units) -> set[str]:
+    """The role keys covered by the currently-checked units (to persist)."""
+    checked = set(checked_units)
     return {
-        role_key(labels.get(p.champion_key, ""), p.position)
+        role_key(roster.label_of(p), p.position)
         for p in roster.players
-        if p.champion_key in checked and p.position
+        if p.position and unit_key(roster.label_of(p), p.champion_key) in checked
     }

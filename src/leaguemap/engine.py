@@ -10,6 +10,7 @@ import cv2
 
 from .calibration import MinimapGeometry
 from .state import Detection, StateManager, WorldState
+from .vision import team_from_ring
 
 
 class PerceptionEngine:
@@ -18,14 +19,12 @@ class PerceptionEngine:
         capture,
         detector,
         geometry: MinimapGeometry,
-        team_of=None,
         state_manager: StateManager | None = None,
     ) -> None:
         self.capture = capture
         self.detector = detector
         self.geometry = geometry
         self.mapper = geometry.coord_mapper()
-        self.team_of = dict(team_of or {})
         self.state = state_manager or StateManager()
 
     def step(self, game_time: float, roster_keys, dead_keys=()) -> WorldState | None:
@@ -40,7 +39,7 @@ class PerceptionEngine:
         detections = [
             Detection(
                 champion_key=r.champion_key,
-                team=self.team_of.get(r.champion_key, ""),
+                team=team_from_ring(crop, r.center_px),  # team from ring colour, per instance
                 world_xy=self.mapper.to_world(r.center_px),
                 minimap_px=r.center_px,
                 confidence=r.confidence,

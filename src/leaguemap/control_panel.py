@@ -79,6 +79,7 @@ class ControlPanel(QWidget):
         self.status.setText(text)
 
     def set_roster(self, roster, tracked_roles=None) -> None:
+        from .gamestate import unit_key
         from .tracking import default_tracked_keys
 
         for cb in self._checks.values():
@@ -86,20 +87,20 @@ class ControlPanel(QWidget):
         self._checks.clear()
         self._roster = roster
 
-        labels = roster.team_labels()
         checked = default_tracked_keys(roster, tracked_roles or [])
-        # enemies first, then allies, ordered by role then name
+        # enemies first, then allies, ordered by role then champion
         players = sorted(
             roster.players,
-            key=lambda p: (labels.get(p.champion_key) != "ENEMY", p.position, p.champion_key),
+            key=lambda p: (roster.label_of(p) != "ENEMY", p.position, p.champion_key),
         )
         for p in players:
-            is_enemy = labels.get(p.champion_key) == "ENEMY"
+            label = roster.label_of(p)
+            uk = unit_key(label, p.champion_key)
             role = f" — {p.position.title()}" if p.position else ""
-            cb = QCheckBox(f"{p.display_name or p.champion_key} ({'enemy' if is_enemy else 'ally'}{role})")
-            cb.setChecked(p.champion_key in checked)
+            cb = QCheckBox(f"{p.display_name or p.champion_key} ({label.lower()}{role})")
+            cb.setChecked(uk in checked)
             cb.toggled.connect(lambda _checked: self.selection_changed.emit())
-            self._checks[p.champion_key] = cb
+            self._checks[uk] = cb
             self.champ_layout.addWidget(cb)
 
     def has_roster(self) -> bool:

@@ -8,6 +8,7 @@ via callbacks. Qt-, game-, and screen-free so it stays fully testable.
 from __future__ import annotations
 
 from .engine import PerceptionEngine
+from .gamestate import unit_key
 
 
 class Controller:
@@ -68,17 +69,17 @@ class Controller:
             # Build the engine BEFORE committing state, so a failed build (e.g.
             # capture init) doesn't leave _roster_keys set with a None engine.
             capture = self.capture_factory(self.geometry)
-            self._engine = PerceptionEngine(
-                capture, self.detector, self.geometry, team_of=roster.team_labels()
-            )
+            self._engine = PerceptionEngine(capture, self.detector, self.geometry)
             self._roster_keys = keys
-            self.tracked_keys = {p.champion_key for p in roster.enemies()}
+            self.tracked_keys = {unit_key("ENEMY", p.champion_key) for p in roster.enemies()}
             self.on_roster(roster)
 
         if self.capture_gate is not None and not self.capture_gate():
             return  # roster updated, but don't capture (e.g. League not in front)
 
-        dead_keys = {p.champion_key for p in roster.players if p.is_dead}
+        dead_keys = {
+            unit_key(roster.label_of(p), p.champion_key) for p in roster.players if p.is_dead
+        }
         ws = self._engine.step(game_time, roster_keys=set(self._roster_keys), dead_keys=dead_keys)
         if ws is not None:
             self.on_world_state(ws, self.tracked_keys, self.max_age)

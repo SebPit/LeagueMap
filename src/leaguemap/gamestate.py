@@ -63,6 +63,17 @@ class Roster:
             for p in self.players
         }
 
+    def label_of(self, player) -> str:
+        """'ALLY' | 'ENEMY' for a specific player (handles mirror champions)."""
+        if not self.active_team:
+            return player.team
+        return "ALLY" if player.team == self.active_team else "ENEMY"
+
+
+def unit_key(team_label: str, champion_key: str) -> str:
+    """Identity for a tracked player: team + champion (e.g. 'ENEMY:Lux')."""
+    return f"{team_label}:{champion_key}"
+
 
 def parse_roster(allgamedata: dict) -> Roster:
     """Build the roster and determine which team is the local player's."""

@@ -15,13 +15,15 @@ def test_role_key():
 
 
 def test_default_tracks_enemies_when_no_roles_saved():
-    assert default_tracked_keys(_roster(), []) == {"Darius", "LeeSin", "Ahri", "Ezreal", "Nautilus"}
+    assert default_tracked_keys(_roster(), []) == {
+        "ENEMY:Darius", "ENEMY:LeeSin", "ENEMY:Ahri", "ENEMY:Ezreal", "ENEMY:Nautilus"
+    }
 
 
 def test_default_tracks_champs_in_saved_roles():
     # saved preference: enemy mid + enemy jungle -> whoever fills them this game
-    assert default_tracked_keys(_roster(), ["ENEMY:MIDDLE", "ENEMY:JUNGLE"]) == {"Ahri", "LeeSin"}
+    assert default_tracked_keys(_roster(), ["ENEMY:MIDDLE", "ENEMY:JUNGLE"]) == {"ENEMY:Ahri", "ENEMY:LeeSin"}
 
 
-def test_tracked_roles_of_checked_champs():
-    assert tracked_roles_of(_roster(), {"Ahri", "LeeSin"}) == {"ENEMY:MIDDLE", "ENEMY:JUNGLE"}
+def test_tracked_roles_of_checked_units():
+    assert tracked_roles_of(_roster(), {"ENEMY:Ahri", "ENEMY:LeeSin"}) == {"ENEMY:MIDDLE", "ENEMY:JUNGLE"}
