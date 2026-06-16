@@ -1,0 +1,66 @@
+"""The observer map window (PySide6).
+
+A freely-resizable window that renders the Summoner's Rift map and the tracked
+champions' last-known positions, each with a "last seen Xs ago" timer that fades
+as it ages. It is a thin renderer: give it a WorldState + the tracked set +
+expiry, and it projects to its *current* size on every paint, so resizing (and
+dragging to a second monitor) just works.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
+from PySide6.QtWidgets import QWidget
+
+from .geometry import CoordMapper
+from .view import build_render_items
+
+_ALLY = QColor(70, 150, 255)
+_ENEMY = QColor(235, 70, 70)
+
+
+class MapWindow(QWidget):
+    def __init__(self, background_path: str | None = None, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("LeagueMap — Observer")
+        self.resize(640, 640)
+        self.setMinimumSize(200, 200)
+        self._bg = QPixmap(background_path) if background_path else QPixmap()
+        self._ws = None
+        self._tracked: set[str] = set()
+        self._max_age = 60.0
+
+    def set_state(self, world_state, tracked_keys, max_age: float) -> None:
+        self._ws = world_state
+        self._tracked = set(tracked_keys)
+        self._max_age = max_age
+        self.update()
+
+    def _mapper(self) -> CoordMapper:
+        w, h = self.width(), self.height()
+        return CoordMapper.from_corners([(0, 0), (w, 0), (w, h), (0, h)])
+
+    def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if not self._bg.isNull():
+            p.drawPixmap(self.rect(), self._bg)
+        else:
+            p.fillRect(self.rect(), QColor(16, 18, 24))
+
+        if self._ws is not None:
+            items = build_render_items(self._ws, self._mapper(), self._tracked, self._max_age)
+            radius = max(8, self.width() // 50)
+            font = QFont()
+            font.setPointSize(max(7, self.width() // 70))
+            p.setFont(font)
+            for it in items:
+                x, y = it.map_px
+                colour = QColor(_ALLY if it.team == "ALLY" else _ENEMY)
+                colour.setAlphaF(it.alpha)
+                p.setBrush(colour)
+                p.setPen(QColor(0, 0, 0) if it.is_live else QColor(70, 70, 70))
+                p.drawEllipse(QPointF(x, y), radius, radius)
+                p.setPen(QColor(255, 255, 255, int(255 * it.alpha)))
+                p.drawText(QPointF(x + radius + 3, y + 4), f"{it.champion_key}  {it.age_label}")
+        p.end()
