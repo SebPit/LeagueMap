@@ -19,11 +19,11 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
 from . import window_locator
+from .worker import PerceptionWorker
 from .app_config import load_config, save_config
 from .calibration import MinimapGeometry
 from .control_panel import ControlPanel
@@ -40,19 +40,35 @@ CONFIG_FILE = Path("data/config.json")
 
 
 def make_icon_provider(icons: ChampionIcons):
-    """A champion_key -> QPixmap provider (cached; null pixmap on failure)."""
+    """GUI-safe champion_key -> QPixmap provider that NEVER blocks on network.
+
+    The provider only loads files already cached on disk; call
+    provider.prefetch(keys) from a background thread to warm the cache (download
+    + mask + Data-Dragon-id resolution all happen there, off the GUI thread).
+    """
     from PySide6.QtGui import QPixmap
 
-    cache: dict[str, QPixmap] = {}
+    paths: dict[str, str | None] = {}
+    pixmaps: dict[str, QPixmap] = {}
 
-    def provider(key: str):
-        if key not in cache:
-            try:
-                cache[key] = QPixmap(str(icons.icon_path(key)))
-            except Exception:
-                cache[key] = QPixmap()  # -> dot fallback
-        return cache[key]
+    def prefetch(keys):  # background thread
+        for k in keys:
+            if k not in paths:
+                try:
+                    paths[k] = str(icons.icon_path(k))
+                except Exception:
+                    paths[k] = None
 
+    def provider(key: str):  # GUI thread, no network
+        if key in pixmaps:
+            return pixmaps[key]
+        path = paths.get(key)
+        if path:
+            pixmaps[key] = QPixmap(path)
+            return pixmaps[key]
+        return QPixmap()  # not warmed yet -> blank this frame, retried next paint
+
+    provider.prefetch = prefetch
     return provider
 
 
@@ -109,7 +125,7 @@ class LeagueMapApp:
         self.control_panel.populate_screens(QGuiApplication.screens())
         self.control_panel.set_selected_screen_index(self._cfg.get("league_screen", 0))
         self.control_panel.set_display_scale(self._cfg.get("display_scale", 0.0))
-        QApplication.instance().aboutToQuit.connect(self._save_config)
+        QApplication.instance().aboutToQuit.connect(self._shutdown)
 
         self.control_panel.start_clicked.connect(self.start)
         self.control_panel.stop_clicked.connect(self.stop)
@@ -117,15 +133,16 @@ class LeagueMapApp:
         self.control_panel.debug_clicked.connect(self._show_console)
         self.control_panel.selection_changed.connect(self._on_selection_changed)
 
-        self._perception = QTimer()
-        self._perception.timeout.connect(self._safe_tick)
-        self._status = QTimer()
-        self._status.timeout.connect(self._update_status)
+        self._icon_prefetch = getattr(icon_provider, "prefetch", None)
+        self._worker: PerceptionWorker | None = None
 
     # --- loop callbacks --------------------------------------------------
     def _on_roster(self, roster) -> None:
         self.control_panel.set_roster(roster, self._cfg.get("tracked_roles"))
         self.log.info("game roster loaded: %s", [p.champion_key for p in roster.players])
+        if self._icon_prefetch:  # warm icon cache off the GUI thread
+            keys = [p.champion_key for p in roster.players]
+            threading.Thread(target=self._icon_prefetch, args=(keys,), daemon=True).start()
 
     def _on_selection_changed(self) -> None:
         # Remember which *roles* are tracked so they carry to the next game.
@@ -156,25 +173,7 @@ class LeagueMapApp:
             "tick t=%.0fs sightings=%d live=%d tracked=%d", ws.game_time, len(ws.sightings), live, len(chosen)
         )
 
-    def _update_status(self) -> None:
-        if time.monotonic() - self._last_ws_at < 2.0:
-            return  # actively tracking; perception loop owns the status
-        if not self._league_running():
-            self._set_status("League not running")
-        elif self.controller.geometry is None:
-            self._set_status("League running — click Calibrate")
-        elif self._capture_gate is not None and not self._capture_gate():
-            self._set_status("Tab INTO League — it must be the front window to capture")
-        else:
-            self._set_status("Ready — waiting for a game…")
-
     # --- actions ---------------------------------------------------------
-    def _safe_tick(self) -> None:
-        try:
-            self.controller.tick()
-        except Exception:
-            self.log.exception("perception tick failed")
-
     def _show_console(self) -> None:
         self.log_console.show()
         self.log_console.raise_()
@@ -202,13 +201,27 @@ class LeagueMapApp:
         self._overlay.show()
 
     def start(self) -> None:
-        hz = self.control_panel.update_hz()
-        self._perception.start(max(1, int(1000 / hz)))
-        self.log.info("perception loop started at %d Hz", hz)
+        if self._worker is not None and self._worker.isRunning():
+            return
+        self._worker = PerceptionWorker(
+            self.controller, self.control_panel.update_hz, self._league_running, self._capture_gate
+        )
+        self._worker.world_state.connect(self._on_world_state)
+        self._worker.roster_loaded.connect(self._on_roster)
+        self._worker.game_ended.connect(self._on_game_ended)
+        self._worker.status.connect(self._set_status)
+        self._worker.start()
+        self.log.info("perception worker started")
 
     def stop(self) -> None:
-        self._perception.stop()
-        self.log.info("perception loop stopped")
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.stop()
+            self._worker.wait(1000)
+            self.log.info("perception worker stopped")
+
+    def _shutdown(self) -> None:
+        self.stop()
+        self._save_config()
 
     def _place_windows(self) -> None:
         """Restore saved window geometry, else default to the SECOND monitor
@@ -268,8 +281,7 @@ class LeagueMapApp:
         self.control_panel.show()
         self.map_window.show()
         self._place_windows()
-        self._status.start(1500)
-        self.start()  # auto-run; no-ops until calibrated + in game
+        self.start()  # perception runs on a background thread
         threading.Thread(target=self._check_model_updates, daemon=True).start()
 
 
