@@ -26,6 +26,7 @@ class ControlPanel(QWidget):
     calibrate_clicked = Signal()
     debug_clicked = Signal()
     selection_changed = Signal()
+    update_note_ready = Signal(str)  # background model-currency check -> note
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -39,6 +40,14 @@ class ControlPanel(QWidget):
 
         self.status = QLabel("Waiting for League…")
         root.addWidget(self.status)
+
+        # Small, non-obstructive note: only shown if the model is missing champions.
+        self.update_note = QLabel("")
+        self.update_note.setStyleSheet("color: #b9a44a; font-size: 10px;")
+        self.update_note.setWordWrap(True)
+        self.update_note.setVisible(False)
+        root.addWidget(self.update_note)
+        self.update_note_ready.connect(self._apply_update_note)
 
         buttons = QHBoxLayout()
         self.start_btn = QPushButton("Start")
@@ -77,6 +86,10 @@ class ControlPanel(QWidget):
     # --- API -------------------------------------------------------------
     def set_status(self, text: str) -> None:
         self.status.setText(text)
+
+    def _apply_update_note(self, text: str) -> None:
+        self.update_note.setText(text)
+        self.update_note.setVisible(bool(text))
 
     def set_roster(self, roster, tracked_roles=None) -> None:
         from .gamestate import unit_key

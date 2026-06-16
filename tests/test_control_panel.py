@@ -31,6 +31,18 @@ def test_control_panel_toggle_updates_selection(qapp):
     assert "ALLY:Garen" in panel.selected_champions()
 
 
+def test_control_panel_update_note_shows_and_hides(qapp):
+    from leaguemap.control_panel import ControlPanel
+
+    panel = ControlPanel()
+    panel.update_note_ready.emit("3 new champions")
+    assert panel.update_note.text() == "3 new champions"
+    assert not panel.update_note.isHidden()
+
+    panel.update_note_ready.emit("")  # nothing to report -> non-obstructive
+    assert panel.update_note.isHidden()
+
+
 def test_control_panel_max_age_reflects_slider(qapp):
     from leaguemap.control_panel import ControlPanel
 

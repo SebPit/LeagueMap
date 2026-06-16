@@ -15,6 +15,7 @@ frame + fake game so the whole thing runs anywhere.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from pathlib import Path
 
@@ -226,12 +227,29 @@ class LeagueMapApp:
         )
         self.log.info("config saved")
 
+    def _check_model_updates(self) -> None:
+        """Background: note in the control panel if the model lacks new champions."""
+        try:
+            from .training.champions import current_champion_keys, missing_champions
+
+            model_keys = sorted(self.controller.detector.model.names.values())
+            missing = missing_champions(current_champion_keys(), model_keys)
+        except Exception as exc:
+            self.log.debug("model-currency check skipped: %s", exc)
+            return
+        if missing:
+            self.log.info("model missing %d champion(s): %s", len(missing), missing)
+            self.control_panel.update_note_ready.emit(
+                f"ℹ {len(missing)} new champion(s) not in model — run retrain.bat when an update is available"
+            )
+
     def show(self) -> None:
         self.control_panel.show()
         self.map_window.show()
         self._place_windows()
         self._status.start(1500)
         self.start()  # auto-run; no-ops until calibrated + in game
+        threading.Thread(target=self._check_model_updates, daemon=True).start()
 
 
 def build_live_app(
