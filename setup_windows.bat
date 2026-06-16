@@ -3,8 +3,10 @@ REM One-time Windows setup. Run this from C:\LeagueMap by double-click
 REM or:  setup_windows.bat
 cd /d %~dp0
 
+echo === Python version (must be 3.11-3.13) ===
+python --version
 echo === Creating Windows venv (.venv-win) ===
-py -3 -m venv .venv-win || python -m venv .venv-win
+python -m venv .venv-win
 call .venv-win\Scripts\activate.bat
 
 python -m pip install --upgrade pip

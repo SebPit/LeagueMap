@@ -5,7 +5,8 @@ pretrained model weights, and a sample frame for the dev UI.
 
 ## Prerequisite
 - **Windows Python 3.11–3.13** installed (from python.org or the Microsoft Store).
-  Check with `py -3 --version`. If `py` isn't found, install Python and re-open the terminal.
+  Check with `python --version` (this project uses `python`, not the `py` launcher).
+  If it shows 3.14+, install 3.13 instead — some wheels (torch) may not exist for 3.14 yet.
 
 ## 1. One-time setup
 Double-click **`setup_windows.bat`** (or run it in a terminal opened in this folder).
