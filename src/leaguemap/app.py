@@ -14,6 +14,7 @@ frame + fake game so the whole thing runs anywhere.
 """
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 
@@ -25,9 +26,12 @@ from .control_panel import ControlPanel
 from .controller import Controller
 from .gamestate import PlayerEntry, Roster
 from .icons import ChampionIcons
+from .log_console import LogConsole
+from .logsetup import get_logger, setup_logging
 from .map_window import MapWindow
 
 DEFAULT_CALIBRATION = Path("data/calibration/minimap.json")
+LOG_FILE = Path("data/leaguemap.log")
 
 
 def make_icon_provider(icons: ChampionIcons):
@@ -59,6 +63,7 @@ class LeagueMapApp:
         icon_provider=None,
         background_path: str | None = None,
         calibration_path=DEFAULT_CALIBRATION,
+        debug: bool = False,
     ) -> None:
         self.calibration_path = Path(calibration_path)
         self.control_panel = ControlPanel()
@@ -74,12 +79,20 @@ class LeagueMapApp:
         self._league_running = league_running or window_locator.league_running
         self._last_ws_at = 0.0
 
+        self.log_console = LogConsole(log_file=LOG_FILE)
+        setup_logging(
+            logging.DEBUG if debug else logging.INFO, LOG_FILE, self.log_console.append_line
+        )
+        self.log = get_logger("app")
+        self.log.info("LeagueMap started (debug=%s, calibrated=%s)", debug, geometry is not None)
+
         self.control_panel.start_clicked.connect(self.start)
         self.control_panel.stop_clicked.connect(self.stop)
         self.control_panel.calibrate_clicked.connect(self.calibrate)
+        self.control_panel.debug_clicked.connect(self._show_console)
 
         self._perception = QTimer()
-        self._perception.timeout.connect(self.controller.tick)
+        self._perception.timeout.connect(self._safe_tick)
         self._status = QTimer()
         self._status.timeout.connect(self._update_status)
 
@@ -92,6 +105,10 @@ class LeagueMapApp:
         chosen = self.control_panel.selected_champions() or tracked
         self.map_window.set_state(ws, chosen, self.control_panel.max_age())
         self.control_panel.set_status(f"In game — tracking {len(chosen)} champ(s)")
+        live = sum(1 for s in ws.sightings.values() if s.is_live)
+        self.log.debug(
+            "tick t=%.0fs sightings=%d live=%d tracked=%d", ws.game_time, len(ws.sightings), live, len(chosen)
+        )
 
     def _update_status(self) -> None:
         if time.monotonic() - self._last_ws_at < 2.0:
@@ -104,9 +121,21 @@ class LeagueMapApp:
             self.control_panel.set_status("Ready — waiting for a game…")
 
     # --- actions ---------------------------------------------------------
+    def _safe_tick(self) -> None:
+        try:
+            self.controller.tick()
+        except Exception:
+            self.log.exception("perception tick failed")
+
+    def _show_console(self) -> None:
+        self.log_console.show()
+        self.log_console.raise_()
+        self.log_console.activateWindow()
+
     def calibrate(self) -> None:
         from .calibrate import CalibrationOverlay
 
+        self.log.info("calibration overlay opened")
         self._overlay = CalibrationOverlay()
 
         def on_corners(points):
@@ -115,15 +144,19 @@ class LeagueMapApp:
             geom.save(self.calibration_path)
             self.controller.set_geometry(geom)
             self.control_panel.set_status("Calibrated ✓ — waiting for a game…")
+            self.log.info("calibrated corners=%s -> %s", points, self.calibration_path)
 
         self._overlay.corners_captured.connect(on_corners)
         self._overlay.show()
 
     def start(self) -> None:
-        self._perception.start(max(1, int(1000 / self.control_panel.update_hz())))
+        hz = self.control_panel.update_hz()
+        self._perception.start(max(1, int(1000 / hz)))
+        self.log.info("perception loop started at %d Hz", hz)
 
     def stop(self) -> None:
         self._perception.stop()
+        self.log.info("perception loop stopped")
 
     def show(self) -> None:
         self.control_panel.show()
@@ -133,7 +166,10 @@ class LeagueMapApp:
 
 
 def build_live_app(
-    model_path, calibration_path=DEFAULT_CALIBRATION, background_path: str | None = None
+    model_path,
+    calibration_path=DEFAULT_CALIBRATION,
+    background_path: str | None = None,
+    debug: bool = False,
 ) -> LeagueMapApp:
     from .capture import BetterCamCaptureSource
     from .detector import Detector
@@ -162,6 +198,7 @@ def build_live_app(
         icon_provider=make_icon_provider(ChampionIcons()),
         background_path=background_path,
         calibration_path=calibration_path,
+        debug=debug,
     )
 
 
@@ -176,7 +213,9 @@ def _dev_roster() -> Roster:
     return Roster(players=tuple(players), active_team="ORDER")
 
 
-def build_dev_app(model_path, sample_path, background_path: str | None = None) -> LeagueMapApp:
+def build_dev_app(
+    model_path, sample_path, background_path: str | None = None, debug: bool = False
+) -> LeagueMapApp:
     import cv2
 
     from .capture import ImageCaptureSource
@@ -205,4 +244,5 @@ def build_dev_app(model_path, sample_path, background_path: str | None = None) -
         icon_provider=make_icon_provider(ChampionIcons()),
         background_path=background_path,
         calibration_path=DEFAULT_CALIBRATION,
+        debug=debug,
     )

@@ -24,6 +24,7 @@ class ControlPanel(QWidget):
     start_clicked = Signal()
     stop_clicked = Signal()
     calibrate_clicked = Signal()
+    debug_clicked = Signal()
     selection_changed = Signal()
 
     def __init__(self, parent=None) -> None:
@@ -42,10 +43,12 @@ class ControlPanel(QWidget):
         self.start_btn = QPushButton("Start")
         self.stop_btn = QPushButton("Stop")
         self.calibrate_btn = QPushButton("Calibrate")
+        self.debug_btn = QPushButton("Debug Console")
         self.start_btn.clicked.connect(self.start_clicked)
         self.stop_btn.clicked.connect(self.stop_clicked)
         self.calibrate_btn.clicked.connect(self.calibrate_clicked)
-        for b in (self.start_btn, self.stop_btn, self.calibrate_btn):
+        self.debug_btn.clicked.connect(self.debug_clicked)
+        for b in (self.start_btn, self.stop_btn, self.calibrate_btn, self.debug_btn):
             buttons.addWidget(b)
         root.addLayout(buttons)
 

@@ -22,6 +22,7 @@ def main(argv=None) -> int:
     parser.add_argument("--sample", default=DEFAULT_SAMPLE, help="dev capture frame")
     parser.add_argument("--background", default=DEFAULT_BACKGROUND, help="map window backdrop")
     parser.add_argument("--calibrate", action="store_true", help="(live) capture 4 corners and save")
+    parser.add_argument("--debug", action="store_true", help="verbose logging in the debug console")
     args = parser.parse_args(argv)
 
     from PySide6.QtWidgets import QApplication
@@ -48,12 +49,11 @@ def main(argv=None) -> int:
     from .app import build_dev_app, build_live_app
 
     if args.dev:
-        app = build_dev_app(args.model, args.sample, background_path=args.background)
+        app = build_dev_app(args.model, args.sample, background_path=args.background, debug=args.debug)
     else:
-        app = build_live_app(args.model, background_path=args.background)
+        app = build_live_app(args.model, background_path=args.background, debug=args.debug)
 
     app.show()
-    app.start()
     return qt.exec()
 
 

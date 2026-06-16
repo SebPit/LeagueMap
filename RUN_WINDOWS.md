@@ -43,6 +43,16 @@ last-known positions. Adjust who-to-show and the hide-after-N-seconds slider liv
 Tip: `--model data\models\boboyes\yolo11s-minimap.pt` uses the slightly more
 accurate (still fast) model.
 
+## Debugging / sending me errors
+- Click **Debug Console** in the control panel to open a live log window. Reproduce
+  the issue, hit **Copy all**, and paste it here.
+- Everything is also written to **`data\leaguemap.log`** (the console's "Open log file"
+  button opens it) — paste that if the app won't open.
+- Run with **`--debug`** for verbose per-tick logging:
+  `.venv-win\Scripts\python -m leaguemap --debug`
+- Loop errors (capture/detect/API) are caught and logged with a full traceback instead
+  of crashing — so the console/log will show exactly what failed.
+
 ## If something breaks
 Tell me the exact command + the full error text and I'll fix it. Likely spots:
 - **`py` not found** → install Windows Python, reopen terminal.
