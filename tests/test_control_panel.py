@@ -43,6 +43,17 @@ def test_control_panel_update_note_shows_and_hides(qapp):
     assert panel.update_note.isHidden()
 
 
+def test_control_panel_display_scale(qapp):
+    from leaguemap.control_panel import ControlPanel
+
+    panel = ControlPanel()
+    assert panel.display_scale() == 0.0  # Auto by default
+    panel.set_display_scale(1.25)
+    assert panel.display_scale() == 1.25
+    panel.set_display_scale(999.0)  # unknown -> Auto
+    assert panel.display_scale() == 0.0
+
+
 def test_control_panel_max_age_reflects_slider(qapp):
     from leaguemap.control_panel import ControlPanel
 

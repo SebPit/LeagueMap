@@ -10,6 +10,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -18,6 +19,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+_SCALE_VALUES = [0.0, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
+_SCALE_LABELS = ["Auto", "100%", "125%", "150%", "175%", "200%", "250%"]
 
 
 class ControlPanel(QWidget):
@@ -77,6 +81,20 @@ class ControlPanel(QWidget):
         self.hz.valueChanged.connect(lambda v: self.hz_label.setText(f"Update: {v} Hz"))
         root.addWidget(self.hz_label)
         root.addWidget(self.hz)
+
+        # League's monitor + its display scaling (used for calibration).
+        mon_row = QHBoxLayout()
+        mon_row.addWidget(QLabel("League monitor:"))
+        self.screen_combo = QComboBox()
+        mon_row.addWidget(self.screen_combo, 1)
+        root.addLayout(mon_row)
+
+        scale_row = QHBoxLayout()
+        scale_row.addWidget(QLabel("Display scale:"))
+        self.scale_combo = QComboBox()
+        self.scale_combo.addItems(_SCALE_LABELS)
+        scale_row.addWidget(self.scale_combo, 1)
+        root.addLayout(scale_row)
 
         self.champ_box = QGroupBox("Track champions")
         self.champ_layout = QVBoxLayout(self.champ_box)
@@ -149,3 +167,25 @@ class ControlPanel(QWidget):
 
     def set_update_hz(self, value: int) -> None:
         self.hz.setValue(int(value))
+
+    def populate_screens(self, screens) -> None:
+        self.screen_combo.clear()
+        for i, s in enumerate(screens):
+            g = s.geometry()
+            self.screen_combo.addItem(f"{i + 1}: {g.width()}x{g.height()}")
+
+    def selected_screen_index(self) -> int:
+        return max(0, self.screen_combo.currentIndex())
+
+    def set_selected_screen_index(self, idx: int) -> None:
+        if 0 <= idx < self.screen_combo.count():
+            self.screen_combo.setCurrentIndex(idx)
+
+    def display_scale(self) -> float:
+        return _SCALE_VALUES[self.scale_combo.currentIndex()]
+
+    def set_display_scale(self, value: float) -> None:
+        try:
+            self.scale_combo.setCurrentIndex(_SCALE_VALUES.index(float(value)))
+        except ValueError:
+            self.scale_combo.setCurrentIndex(0)  # Auto

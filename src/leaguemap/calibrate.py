@@ -16,14 +16,15 @@ _ORDER = ["top-left", "bottom-right"]
 class CalibrationOverlay(QWidget):
     corners_captured = Signal(list)  # [(x, y), (x, y), (x, y), (x, y)] in screen pixels
 
-    def __init__(self) -> None:
+    def __init__(self, target_screen=None, scale_override: float = 0.0) -> None:
         super().__init__()
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setCursor(Qt.CrossCursor)
         self._points: list[tuple[int, int]] = []
-        # Always calibrate on the PRIMARY monitor (where League runs).
-        screen = QGuiApplication.primaryScreen()
+        self._scale_override = scale_override
+        # Calibrate on the monitor League runs on (default: primary).
+        screen = target_screen or QGuiApplication.primaryScreen()
         try:
             self.setScreen(screen)
         except Exception:
@@ -43,7 +44,7 @@ class CalibrationOverlay(QWidget):
             x0, x1 = sorted((ax, bx))
             y0, y1 = sorted((ay, by))
             corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]  # TL, TR, BR, BL
-            dpr = self.devicePixelRatioF()
+            dpr = self._scale_override if self._scale_override else self.devicePixelRatioF()
             physical = [(round(x * dpr), round(y * dpr)) for x, y in corners]
             self.corners_captured.emit(physical)
             self.close()

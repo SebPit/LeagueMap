@@ -106,6 +106,9 @@ class LeagueMapApp:
         self._cfg = load_config(CONFIG_FILE)
         self.control_panel.set_max_age(self._cfg["max_age"])
         self.control_panel.set_update_hz(self._cfg["update_hz"])
+        self.control_panel.populate_screens(QGuiApplication.screens())
+        self.control_panel.set_selected_screen_index(self._cfg.get("league_screen", 0))
+        self.control_panel.set_display_scale(self._cfg.get("display_scale", 0.0))
         QApplication.instance().aboutToQuit.connect(self._save_config)
 
         self.control_panel.start_clicked.connect(self.start)
@@ -180,8 +183,12 @@ class LeagueMapApp:
     def calibrate(self) -> None:
         from .calibrate import CalibrationOverlay
 
-        self.log.info("calibration overlay opened")
-        self._overlay = CalibrationOverlay()
+        screens = QGuiApplication.screens()
+        idx = self.control_panel.selected_screen_index()
+        screen = screens[idx] if 0 <= idx < len(screens) else None
+        scale = self.control_panel.display_scale()
+        self.log.info("calibration overlay opened (screen=%d, scale=%s)", idx, scale or "auto")
+        self._overlay = CalibrationOverlay(target_screen=screen, scale_override=scale)
 
         def on_corners(points):
             geom = MinimapGeometry(corners_screen=points)
@@ -231,6 +238,8 @@ class LeagueMapApp:
                 "panel_geom": [pg.x(), pg.y(), pg.width(), pg.height()],
                 "map_geom": [mg.x(), mg.y(), mg.width(), mg.height()],
                 "tracked_roles": self._cfg.get("tracked_roles", []),
+                "league_screen": self.control_panel.selected_screen_index(),
+                "display_scale": self.control_panel.display_scale(),
             },
         )
         self.log.info("config saved")

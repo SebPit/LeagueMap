@@ -10,6 +10,8 @@ DEFAULTS = {
     "panel_geom": None,   # [x, y, w, h] or None
     "map_geom": None,     # [x, y, w, h] or None
     "tracked_roles": [],  # ["ENEMY:MIDDLE", ...] — persisted across games
+    "league_screen": 0,   # index of the monitor League runs on
+    "display_scale": 0.0, # 0 = auto (devicePixelRatio); else override e.g. 1.25
 }
 
 
