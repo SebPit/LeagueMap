@@ -13,7 +13,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from .geometry import CoordMapper
-from .view import arrow_polygon, build_render_items, square_viewport
+from .view import DEFAULT_HEADING_MODE, arrow_polygon, build_render_items, square_viewport
 
 _ALLY = QColor(70, 150, 255)
 _ENEMY = QColor(235, 70, 70)
@@ -30,11 +30,17 @@ class MapWindow(QWidget):
         self._ws = None
         self._tracked: set[str] = set()
         self._max_age = 60.0
+        self._heading_mode = DEFAULT_HEADING_MODE
 
     def set_state(self, world_state, tracked_keys, max_age: float) -> None:
         self._ws = world_state
         self._tracked = set(tracked_keys)
         self._max_age = max_age
+        self.update()
+
+    def set_heading_mode(self, mode: str) -> None:
+        """Switch the missing-champion direction-arrow method, repainting at once."""
+        self._heading_mode = mode
         self.update()
 
     def clear(self) -> None:
@@ -59,7 +65,9 @@ class MapWindow(QWidget):
             p.fillRect(square, QColor(16, 18, 24))
 
         if self._ws is not None:
-            items = build_render_items(self._ws, self._mapper(ox, oy, side), self._tracked, self._max_age)
+            items = build_render_items(
+                self._ws, self._mapper(ox, oy, side), self._tracked, self._max_age, self._heading_mode
+            )
             radius = max(12, side // 30)
             font = QFont()
             font.setBold(True)

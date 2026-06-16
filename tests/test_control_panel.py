@@ -39,6 +39,25 @@ def test_control_panel_update_note_shows_and_hides(qapp):
     assert panel.update_note.text() == "3 new champions"
     assert not panel.update_note.isHidden()
 
+
+def test_control_panel_heading_mode_defaults_to_smoothed_and_roundtrips(qapp):
+    from leaguemap.control_panel import ControlPanel
+
+    panel = ControlPanel()
+    assert panel.heading_mode() == "smoothed"  # the robust method is the default
+    panel.set_heading_mode("last2")
+    assert panel.heading_mode() == "last2"
+
+
+def test_control_panel_heading_mode_change_emits_signal(qapp):
+    from leaguemap.control_panel import ControlPanel
+
+    panel = ControlPanel()
+    seen = []
+    panel.heading_mode_changed.connect(lambda: seen.append(panel.heading_mode()))
+    panel.set_heading_mode("last2")
+    assert seen == ["last2"]
+
     panel.update_note_ready.emit("")  # nothing to report -> non-obstructive
     assert panel.update_note.isHidden()
 

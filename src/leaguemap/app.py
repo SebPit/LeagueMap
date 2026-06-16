@@ -125,6 +125,8 @@ class LeagueMapApp:
         self.control_panel.populate_screens(QGuiApplication.screens())
         self.control_panel.set_selected_screen_index(self._cfg.get("league_screen", 0))
         self.control_panel.set_display_scale(self._cfg.get("display_scale", 0.0))
+        self.control_panel.set_heading_mode(self._cfg.get("heading_mode", "smoothed"))
+        self.map_window.set_heading_mode(self.control_panel.heading_mode())
         QApplication.instance().aboutToQuit.connect(self._shutdown)
 
         self.control_panel.start_clicked.connect(self.start)
@@ -132,6 +134,7 @@ class LeagueMapApp:
         self.control_panel.calibrate_clicked.connect(self.calibrate)
         self.control_panel.debug_clicked.connect(self._show_console)
         self.control_panel.selection_changed.connect(self._on_selection_changed)
+        self.control_panel.heading_mode_changed.connect(self._on_heading_mode_changed)
 
         self._icon_prefetch = getattr(icon_provider, "prefetch", None)
         self._worker: PerceptionWorker | None = None
@@ -148,6 +151,12 @@ class LeagueMapApp:
         # Remember which *roles* are tracked so they carry to the next game.
         if self.control_panel.has_roster():
             self._cfg["tracked_roles"] = sorted(self.control_panel.tracked_roles())
+
+    def _on_heading_mode_changed(self) -> None:
+        # Re-render missing-champion arrows with the chosen method, immediately.
+        mode = self.control_panel.heading_mode()
+        self._cfg["heading_mode"] = mode
+        self.map_window.set_heading_mode(mode)
 
     def _on_game_ended(self) -> None:
         """Game ended/left — reset to a clean waiting state, ready for the next game."""
@@ -253,6 +262,7 @@ class LeagueMapApp:
                 "tracked_roles": self._cfg.get("tracked_roles", []),
                 "league_screen": self.control_panel.selected_screen_index(),
                 "display_scale": self.control_panel.display_scale(),
+                "heading_mode": self.control_panel.heading_mode(),
             },
         )
         self.log.info("config saved")

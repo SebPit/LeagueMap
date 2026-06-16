@@ -27,11 +27,27 @@ class RenderItem:
 
 MIN_ALPHA = 0.25
 
-# Minimum world-space distance between a champion's two most recent known
-# positions before we believe it actually moved. Below this we draw no arrow, so
-# detector jitter on a standing champion doesn't point a random direction. (The
-# map spans ~15000 world units, so this is well under 1% of the map.)
+# Two ways to infer a missing champion's heading (selectable in the control panel):
+#   "last2"    — the literal "last 2 frames" delta. Simple, but frequency-sensitive
+#                and noisy: at 8 Hz a walking champ moves <1 detector pixel per frame.
+#   "smoothed" — a least-squares velocity fit over a short *time* window. Robust to
+#                detector jitter and to the update frequency, and still tracks a
+#                rapid direction change because the window is short.
+HEADING_MODES = ("smoothed", "last2")
+DEFAULT_HEADING_MODE = "smoothed"
+
+# "last2": minimum world-space step between the two most recent positions before we
+# believe it actually moved (else detector jitter draws a random arrow).
 MIN_MOVE_WORLD = 50.0
+
+# "smoothed": fit window in seconds (the *frame count* follows from the update
+# frequency); a minimum sample count so a low frequency still has enough to fit;
+# the minimum fitted displacement over the window; and a trajectory-coherence floor
+# (R^2 of the linear fit) so incoherent jitter on a standing champion is rejected.
+SMOOTH_WINDOW_SEC = 0.6
+MIN_FIT_SAMPLES = 3
+MIN_MOVE_SMOOTH = 80.0
+SMOOTH_R2_MIN = 0.4
 
 
 def square_viewport(width: int, height: int) -> tuple[int, int, int]:
@@ -51,7 +67,9 @@ def format_age(age_seconds: float) -> str:
     return f"{s // 60}m {s % 60:02d}s"
 
 
-def build_render_items(world_state, mapper, tracked_keys, max_age: float) -> list[RenderItem]:
+def build_render_items(
+    world_state, mapper, tracked_keys, max_age: float, heading_mode: str = DEFAULT_HEADING_MODE
+) -> list[RenderItem]:
     """Drawable items for the tracked, non-expired champions of a WorldState."""
     items: list[RenderItem] = []
     for key, s in world_state.tracked(tracked_keys).items():
@@ -68,31 +86,80 @@ def build_render_items(world_state, mapper, tracked_keys, max_age: float) -> lis
                 age_label=format_age(s.age_seconds),
                 is_live=s.is_live,
                 alpha=1.0,
-                dir_px=_heading_px(s, mapper, map_px),
+                dir_px=_heading_px(s, mapper, map_px, heading_mode),
             )
         )
     return items
 
 
-def _heading_px(s, mapper, map_px) -> tuple[float, float] | None:
+def _heading_px(s, mapper, map_px, mode) -> tuple[float, float] | None:
     """Unit screen-space heading for a *missing* champion that moved, else None.
 
-    Both world endpoints are projected through the (viewport-dependent) mapper so
-    the direction respects the world->screen Y-flip baked into the homography;
-    the move test is in world space so it's independent of the window size.
+    The chosen method yields a world-space anchor *behind* the champion; both it
+    and the current position are projected through the (viewport-dependent) mapper
+    so the on-screen direction respects the world->screen Y-flip and any skew.
     """
-    if s.is_live or s.prev_world_xy is None:
-        return None  # live champs need no hint; one-frame champs have no heading
-    wdx = s.world_xy[0] - s.prev_world_xy[0]
-    wdy = s.world_xy[1] - s.prev_world_xy[1]
-    if math.hypot(wdx, wdy) < MIN_MOVE_WORLD:
-        return None  # didn't meaningfully move
-    qx, qy = mapper.to_image(s.prev_world_xy)
+    if s.is_live:
+        return None  # live champs are right there; no hint needed
+    anchor = _heading_anchor_world(s, mode)
+    if anchor is None:
+        return None
+    qx, qy = mapper.to_image(anchor)
     sdx, sdy = map_px[0] - qx, map_px[1] - qy
     mag = math.hypot(sdx, sdy)
     if mag == 0.0:
         return None
     return (sdx / mag, sdy / mag)
+
+
+def _heading_anchor_world(s, mode):
+    """A world-space point behind the champion along its heading, or None."""
+    if mode == "last2":
+        prev = s.prev_world_xy
+        if prev is None:
+            return None  # only ever seen once
+        if math.hypot(s.world_xy[0] - prev[0], s.world_xy[1] - prev[1]) < MIN_MOVE_WORLD:
+            return None  # didn't meaningfully move
+        return prev
+    return smoothed_anchor(s.track, s.world_xy)
+
+
+def smoothed_anchor(track, world_xy):
+    """Anchor behind `world_xy` from a least-squares velocity fit over the recent
+    track, or None if there's too little data, too little movement, or the path is
+    too incoherent (e.g. a standing champion jittering).
+
+    Window is in *time*; if the frequency is so low that the window holds too few
+    frames, we reach back to the last MIN_FIT_SAMPLES samples instead.
+    """
+    if len(track) < MIN_FIT_SAMPLES:
+        return None
+    t_last = track[-1][0]
+    window = [p for p in track if p[0] >= t_last - SMOOTH_WINDOW_SEC]
+    if len(window) < MIN_FIT_SAMPLES:
+        window = list(track[-MIN_FIT_SAMPLES:])
+    n = len(window)
+    tb = sum(p[0] for p in window) / n
+    xb = sum(p[1] for p in window) / n
+    yb = sum(p[2] for p in window) / n
+    den = sum((p[0] - tb) ** 2 for p in window)
+    if den <= 0.0:
+        return None
+    vx = sum((p[0] - tb) * (p[1] - xb) for p in window) / den
+    vy = sum((p[0] - tb) * (p[2] - yb) for p in window) / den
+    span = window[-1][0] - window[0][0]
+    dx, dy = vx * span, vy * span
+    if math.hypot(dx, dy) < MIN_MOVE_SMOOTH:
+        return None  # not enough net movement over the window
+    ss_tot = sum((p[1] - xb) ** 2 + (p[2] - yb) ** 2 for p in window)
+    ss_res = sum(
+        (p[1] - (xb + vx * (p[0] - tb))) ** 2 + (p[2] - (yb + vy * (p[0] - tb))) ** 2
+        for p in window
+    )
+    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0.0 else 0.0
+    if r2 < SMOOTH_R2_MIN:
+        return None  # path isn't coherent enough to call a direction
+    return (world_xy[0] - dx, world_xy[1] - dy)
 
 
 def arrow_polygon(x, y, dx, dy, r, gap=None, length=None, half_width=None):

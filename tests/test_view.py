@@ -17,8 +17,9 @@ WORLD_CENTER = (7375.0, 7430.0)
 WORLD_TL = (-120.0, 14980.0)
 
 
-def sighting(key, xy, age, live, team="ENEMY", prev=None):
-    return Sighting(key, team, xy, (0.0, 0.0), 0.9, 100.0, age, live, prev_world_xy=prev)
+def sighting(key, xy, age, live, team="ENEMY", prev=None, track=()):
+    return Sighting(key, team, xy, (0.0, 0.0), 0.9, 100.0, age, live,
+                    prev_world_xy=prev, track=track)
 
 
 def test_format_age():
@@ -65,62 +66,106 @@ def test_build_render_items_excludes_expired():
 # --- last-known-direction arrow on missing champions -------------------------
 
 
-def _render_one(s):
+def _render_one(s, mode="smoothed"):
     ws = WorldState(game_time=200.0, sightings={"X": s})
-    return build_render_items(ws, MAPPER, {"X"}, max_age=600.0)[0]
+    return build_render_items(ws, MAPPER, {"X"}, max_age=600.0, heading_mode=mode)[0]
 
 
-def test_missing_player_moving_east_points_screen_right():
+def _line_track(x0, y0, vx, vy, n, t0=100.0, dt=0.125):
+    """A straight (gametime, x, y) track of n samples, velocity (vx,vy) per second."""
+    return tuple((t0 + i * dt, x0 + vx * i * dt, y0 + vy * i * dt) for i in range(n))
+
+
+# ---- "last 2 frames" mode (the literal, frequency-sensitive method) ----
+
+
+def test_last2_moving_east_points_screen_right():
     # Moved +world-X (east). World X grows toward image +x, so the arrow points right.
-    prev = WORLD_CENTER
     cur = (WORLD_CENTER[0] + 4000.0, WORLD_CENTER[1])
-    it = _render_one(sighting("X", cur, age=10.0, live=False, prev=prev))
-    assert it.dir_px is not None
-    dx, dy = it.dir_px
-    assert dx == pytest.approx(1.0, abs=1e-6)
-    assert dy == pytest.approx(0.0, abs=1e-6)
+    it = _render_one(sighting("X", cur, age=10.0, live=False, prev=WORLD_CENTER), mode="last2")
+    assert it.dir_px == pytest.approx((1.0, 0.0), abs=1e-6)
 
 
-def test_missing_player_moving_north_points_screen_up():
+def test_last2_moving_north_points_screen_up():
     # Moved +world-Y (north). The homography flips Y, so north must draw UP (-y).
-    prev = WORLD_CENTER
     cur = (WORLD_CENTER[0], WORLD_CENTER[1] + 4000.0)
-    it = _render_one(sighting("X", cur, age=10.0, live=False, prev=prev))
+    it = _render_one(sighting("X", cur, age=10.0, live=False, prev=WORLD_CENTER), mode="last2")
+    assert it.dir_px == pytest.approx((0.0, -1.0), abs=1e-6)  # screen-up proves the Y-flip
+
+
+def test_last2_single_frame_gets_no_arrow():
+    it = _render_one(sighting("X", WORLD_CENTER, age=10.0, live=False, prev=None), mode="last2")
+    assert it.dir_px is None
+
+
+def test_last2_stationary_gets_no_arrow():
+    cur = (WORLD_CENTER[0] + MIN_MOVE_WORLD * 0.4, WORLD_CENTER[1])
+    it = _render_one(sighting("X", cur, age=10.0, live=False, prev=WORLD_CENTER), mode="last2")
+    assert it.dir_px is None
+
+
+# ---- "smoothed" mode (velocity fit over a recent time window) ----
+
+
+def test_smoothed_linear_east_points_screen_right_and_is_accurate():
+    track = _line_track(WORLD_CENTER[0], WORLD_CENTER[1], 350.0, 0.0, n=8)
+    cur = (track[-1][1], track[-1][2])
+    it = _render_one(sighting("X", cur, age=8.0, live=False, track=track), mode="smoothed")
     assert it.dir_px is not None
     dx, dy = it.dir_px
-    assert dx == pytest.approx(0.0, abs=1e-6)
-    assert dy == pytest.approx(-1.0, abs=1e-6)  # screen-up, proving the Y-flip
+    assert dx == pytest.approx(1.0, abs=1e-3) and dy == pytest.approx(0.0, abs=1e-3)
 
 
-def test_live_player_gets_no_direction_arrow():
-    # The arrow is only for *missing* champions; a live one is right there.
-    it = _render_one(
-        sighting("X", (WORLD_CENTER[0] + 4000.0, WORLD_CENTER[1]),
-                 age=0.0, live=True, prev=WORLD_CENTER)
-    )
-    assert it.dir_px is None
+def test_smoothed_linear_north_points_screen_up():
+    track = _line_track(WORLD_CENTER[0], WORLD_CENTER[1], 0.0, 350.0, n=8)
+    cur = (track[-1][1], track[-1][2])
+    it = _render_one(sighting("X", cur, age=8.0, live=False, track=track), mode="smoothed")
+    dx, dy = it.dir_px
+    assert dx == pytest.approx(0.0, abs=1e-3) and dy == pytest.approx(-1.0, abs=1e-3)
 
 
-def test_single_frame_missing_player_gets_no_direction_arrow():
-    # No previous position recorded -> no inferable direction.
-    it = _render_one(sighting("X", WORLD_CENTER, age=10.0, live=False, prev=None))
-    assert it.dir_px is None
-
-
-def test_stationary_missing_player_gets_no_direction_arrow():
-    # Seen twice at (nearly) the same spot -> below the movement floor -> no arrow,
-    # so detector jitter on a standing champion doesn't draw a random direction.
-    prev = WORLD_CENTER
-    cur = (WORLD_CENTER[0] + MIN_MOVE_WORLD * 0.4, WORLD_CENTER[1])
-    it = _render_one(sighting("X", cur, age=10.0, live=False, prev=prev))
-    assert it.dir_px is None
-
-
-def test_clear_movement_above_floor_gets_an_arrow():
-    prev = WORLD_CENTER
-    cur = (WORLD_CENTER[0] + MIN_MOVE_WORLD * 4.0, WORLD_CENTER[1])
-    it = _render_one(sighting("X", cur, age=10.0, live=False, prev=prev))
+def test_smoothed_handles_a_juke_pointing_the_recent_direction():
+    # East for 0.8s, then WEST for 0.7s, then vanish. The recent window is west,
+    # so the arrow must point screen-LEFT, not average to ~zero.
+    east = _line_track(WORLD_CENTER[0], WORLD_CENTER[1], 350.0, 0.0, n=7)
+    x1, y1 = east[-1][1], east[-1][2]
+    west = _line_track(x1, y1, -350.0, 0.0, n=7, t0=east[-1][0] + 0.125)
+    track = east + west
+    cur = (track[-1][1], track[-1][2])
+    it = _render_one(sighting("X", cur, age=5.0, live=False, track=track), mode="smoothed")
     assert it.dir_px is not None
+    assert it.dir_px[0] < -0.7  # points screen-left (west)
+
+
+def test_smoothed_stationary_gets_no_arrow():
+    track = tuple((100.0 + i * 0.125, WORLD_CENTER[0], WORLD_CENTER[1]) for i in range(8))
+    it = _render_one(sighting("X", WORLD_CENTER, age=8.0, live=False, track=track), mode="smoothed")
+    assert it.dir_px is None
+
+
+def test_smoothed_too_few_frames_gets_no_arrow():
+    track = _line_track(WORLD_CENTER[0], WORLD_CENTER[1], 350.0, 0.0, n=2)
+    cur = (track[-1][1], track[-1][2])
+    it = _render_one(sighting("X", cur, age=8.0, live=False, track=track), mode="smoothed")
+    assert it.dir_px is None
+
+
+def test_smoothed_works_at_low_frequency_with_sparse_frames():
+    # 2 Hz: only ~3 frames in a second. A fixed 0.6s window would hold too few,
+    # so the fit must reach back to the last few samples regardless of spacing.
+    track = _line_track(WORLD_CENTER[0], WORLD_CENTER[1], 350.0, 0.0, n=3, dt=0.5)
+    cur = (track[-1][1], track[-1][2])
+    it = _render_one(sighting("X", cur, age=8.0, live=False, track=track), mode="smoothed")
+    assert it.dir_px is not None
+    assert it.dir_px[0] == pytest.approx(1.0, abs=1e-3)
+
+
+def test_live_player_gets_no_direction_arrow_in_either_mode():
+    track = _line_track(WORLD_CENTER[0], WORLD_CENTER[1], 350.0, 0.0, n=8)
+    cur = (track[-1][1], track[-1][2])
+    s = sighting("X", cur, age=0.0, live=True, prev=WORLD_CENTER, track=track)
+    assert _render_one(s, mode="smoothed").dir_px is None
+    assert _render_one(s, mode="last2").dir_px is None
 
 
 def test_arrow_polygon_points_along_the_direction_and_sits_outside_the_ring():

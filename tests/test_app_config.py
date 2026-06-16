@@ -23,3 +23,10 @@ def test_load_merges_partial_over_defaults(tmp_path):
     cfg = load_config(p)
     assert cfg["max_age"] == 30
     assert cfg["update_hz"] == DEFAULTS["update_hz"]  # missing keys filled
+
+
+def test_heading_mode_defaults_to_smoothed_and_persists(tmp_path):
+    assert DEFAULTS["heading_mode"] == "smoothed"
+    p = tmp_path / "config.json"
+    save_config(p, {"heading_mode": "last2"})
+    assert load_config(p)["heading_mode"] == "last2"

@@ -1,37 +1,45 @@
 """Offscreen render tests for the observer map window.
 
 The pure geometry/decision logic lives in view.py (see test_view.py); these tests
-verify the Qt widget actually paints the direction arrow for a missing champion,
-and only when a heading exists.
+verify the Qt widget paints the direction arrow, respects the selected heading
+mode, and only draws when a heading exists.
 """
 from leaguemap.geometry import CoordMapper
 from leaguemap.state import Sighting, WorldState
 from leaguemap.view import arrow_polygon, square_viewport
 
-_PREV = (7375.0, 7430.0)
-_WEST = (7375.0 - 4000.0, 7430.0)  # moved west; the timer pill is on the east side
+_WEST = (7375.0 - 4000.0, 7430.0)  # champion's last position; pill sits on the east side
+_EAST_OF_WEST = (_WEST[0] + 4000.0, _WEST[1])  # a "previous" position east of it (=> heading west)
 
 
-def _missing(cur, prev):
-    return Sighting("Ahri", "ENEMY", cur, (0.0, 0.0), 0.9, 100.0, 10.0, False, prev_world_xy=prev)
+def _smoothed_west_track(n=8, dt=0.125, speed=350.0):
+    """A track of n samples walking WEST, ending exactly at _WEST."""
+    x_end, y = _WEST
+    return tuple((100.0 + i * dt, x_end + speed * (n - 1 - i) * dt, y) for i in range(n))
 
 
-def _render(world_state, size=640):
+def _sighting(prev=None, track=()):
+    return Sighting("Ahri", "ENEMY", _WEST, (0.0, 0.0), 0.9, 100.0, 10.0, False,
+                    prev_world_xy=prev, track=track)
+
+
+def _render(sighting, mode=None, size=640):
     from PySide6.QtGui import QImage
 
     from leaguemap.map_window import MapWindow
 
     w = MapWindow()  # no background, no icon provider -> filled blips
     w.resize(size, size)
-    w.set_state(world_state, {"ENEMY:Ahri"}, max_age=600.0)
+    if mode is not None:
+        w.set_heading_mode(mode)
+    w.set_state(WorldState(200.0, {"ENEMY:Ahri": sighting}), {"ENEMY:Ahri"}, max_age=600.0)
     img = QImage(size, size, QImage.Format_ARGB32)
     img.fill(0)
     w.render(img)
-    return img, w
+    return img
 
 
 def _west_arrow_pixel(size=640):
-    """The pixel just inside the tip of a west-pointing arrow for our champion."""
     ox, oy, side = square_viewport(size, size)
     mapper = CoordMapper.from_corners(
         [(ox, oy), (ox + side, oy), (ox + side, oy + side), (ox, oy + side)]
@@ -42,17 +50,27 @@ def _west_arrow_pixel(size=640):
     return int(tip[0]) + 2, int(tip[1])  # nudge toward the base, into the filled area
 
 
-def test_map_window_paints_arrow_for_a_missing_moving_champion(qapp):
-    ws = WorldState(200.0, {"ENEMY:Ahri": _missing(_WEST, _PREV)})
-    img, _ = _render(ws)
-    px, py = _west_arrow_pixel()
-    c = img.pixelColor(px, py)
-    assert c.red() > 150 and c.green() < 120 and c.blue() < 120  # enemy-red arrow
+def _is_enemy_red(c):
+    return c.red() > 150 and c.green() < 120 and c.blue() < 120
 
 
-def test_map_window_paints_no_arrow_for_a_single_frame_champion(qapp):
-    ws = WorldState(200.0, {"ENEMY:Ahri": _missing(_WEST, None)})  # never had a prior position
-    img, _ = _render(ws)
-    px, py = _west_arrow_pixel()
-    c = img.pixelColor(px, py)
-    assert not (c.red() > 150 and c.green() < 120 and c.blue() < 120)  # background, no arrow
+def test_smoothed_mode_paints_arrow_for_a_moving_champion(qapp):
+    img = _render(_sighting(track=_smoothed_west_track()), mode="smoothed")
+    assert _is_enemy_red(img.pixelColor(*_west_arrow_pixel()))
+
+
+def test_last2_mode_paints_arrow_from_the_previous_position(qapp):
+    img = _render(_sighting(prev=_EAST_OF_WEST), mode="last2")
+    assert _is_enemy_red(img.pixelColor(*_west_arrow_pixel()))
+
+
+def test_no_arrow_for_a_single_frame_champion(qapp):
+    img = _render(_sighting(prev=None, track=()), mode="smoothed")
+    assert not _is_enemy_red(img.pixelColor(*_west_arrow_pixel()))
+
+
+def test_heading_mode_setter_changes_what_is_drawn(qapp):
+    # A champion with a smoothed track but NO prev: shows in smoothed, hidden in last2.
+    s = _sighting(track=_smoothed_west_track())
+    assert _is_enemy_red(_render(s, mode="smoothed").pixelColor(*_west_arrow_pixel()))
+    assert not _is_enemy_red(_render(s, mode="last2").pixelColor(*_west_arrow_pixel()))

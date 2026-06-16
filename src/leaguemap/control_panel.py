@@ -23,6 +23,10 @@ from PySide6.QtWidgets import (
 _SCALE_VALUES = [0.0, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 _SCALE_LABELS = ["Auto", "100%", "125%", "150%", "175%", "200%", "250%"]
 
+# Heading-arrow method: internal value <-> dropdown label (order matters).
+_HEADING_VALUES = ["smoothed", "last2"]
+_HEADING_LABELS = ["Smoothed (recent path)", "Last 2 frames"]
+
 
 class ControlPanel(QWidget):
     start_clicked = Signal()
@@ -30,6 +34,7 @@ class ControlPanel(QWidget):
     calibrate_clicked = Signal()
     debug_clicked = Signal()
     selection_changed = Signal()
+    heading_mode_changed = Signal()  # arrow-direction method toggled
     update_note_ready = Signal(str)  # background model-currency check -> note
 
     def __init__(self, parent=None) -> None:
@@ -81,6 +86,15 @@ class ControlPanel(QWidget):
         self.hz.valueChanged.connect(lambda v: self.hz_label.setText(f"Update: {v} Hz"))
         root.addWidget(self.hz_label)
         root.addWidget(self.hz)
+
+        # Direction-arrow method for missing champions (see view.HEADING_MODES).
+        arrow_row = QHBoxLayout()
+        arrow_row.addWidget(QLabel("Direction arrow:"))
+        self.arrow_combo = QComboBox()
+        self.arrow_combo.addItems(_HEADING_LABELS)
+        self.arrow_combo.currentIndexChanged.connect(lambda _i: self.heading_mode_changed.emit())
+        arrow_row.addWidget(self.arrow_combo, 1)
+        root.addLayout(arrow_row)
 
         # League's monitor + its display scaling (used for calibration).
         mon_row = QHBoxLayout()
@@ -167,6 +181,15 @@ class ControlPanel(QWidget):
 
     def set_update_hz(self, value: int) -> None:
         self.hz.setValue(int(value))
+
+    def heading_mode(self) -> str:
+        return _HEADING_VALUES[self.arrow_combo.currentIndex()]
+
+    def set_heading_mode(self, mode: str) -> None:
+        try:
+            self.arrow_combo.setCurrentIndex(_HEADING_VALUES.index(mode))
+        except ValueError:
+            self.arrow_combo.setCurrentIndex(0)  # default: smoothed
 
     def populate_screens(self, screens) -> None:
         self.screen_combo.clear()

@@ -5,7 +5,7 @@ champion on both teams (blind-pick mirrors) is tracked as two separate units.
 """
 import pytest
 
-from leaguemap.state import Detection, StateManager
+from leaguemap.state import MIN_TRACK_KEEP, TRACK_WINDOW_SEC, Detection, StateManager
 
 
 def det(key, team="ENEMY", xy=(1000.0, 2000.0), px=(10.0, 20.0), conf=0.9):
@@ -123,3 +123,58 @@ def test_redetection_after_a_gap_uses_the_last_known_as_previous():
     ws = sm.update([det("Ahri", xy=(800.0, 900.0))], game_time=115.0)
     # The two most recent *known* positions define the heading.
     assert ws.sightings["ENEMY:Ahri"].prev_world_xy == (500.0, 600.0)
+
+
+# --- recent position track: time-stamped history for the smoothed heading -----
+# Stored in TIME, so the number of frames it spans follows the update frequency.
+
+
+def test_track_records_timestamped_recent_positions():
+    sm = StateManager()
+    sm.update([det("Ahri", xy=(100.0, 100.0))], game_time=10.0)
+    ws = sm.update([det("Ahri", xy=(140.0, 100.0))], game_time=10.125)
+    tr = ws.sightings["ENEMY:Ahri"].track
+    assert tr[-1] == (10.125, 140.0, 100.0)
+    assert tr[-2] == (10.0, 100.0, 100.0)
+
+
+def test_track_is_frozen_while_missing():
+    sm = StateManager()
+    sm.update([det("Ahri", xy=(100.0, 100.0))], game_time=10.0)
+    sm.update([det("Ahri", xy=(140.0, 100.0))], game_time=10.125)
+    ws = sm.update([], game_time=12.0)  # vanishes -> track must not grow or shift
+    tr = ws.sightings["ENEMY:Ahri"].track
+    assert len(tr) == 2
+    assert tr[-1] == (10.125, 140.0, 100.0)
+
+
+def test_track_trims_to_the_time_window_when_frames_are_dense():
+    sm = StateManager()
+    t = 100.0
+    for k in range(40):  # 5 s of 8 Hz frames
+        sm.update([det("Ahri", xy=(100.0 + k, 100.0))], game_time=t)
+        t += 0.125
+    tr = sm.update([det("Ahri", xy=(200.0, 100.0))], game_time=t).sightings["ENEMY:Ahri"].track
+    assert tr[-1][0] - tr[0][0] <= TRACK_WINDOW_SEC + 1e-9  # bounded by the time window
+    assert len(tr) >= MIN_TRACK_KEEP
+
+
+def test_track_keeps_minimum_samples_even_when_frames_are_sparse():
+    # Low frequency: 1 s between frames, wider than the window. We must still keep
+    # enough samples for the smoothed fit (the count follows from the frequency).
+    sm = StateManager()
+    t = 0.0
+    for k in range(6):
+        sm.update([det("Ahri", xy=(float(k), 0.0))], game_time=t)
+        t += 1.0
+    tr = sm.update([det("Ahri", xy=(99.0, 0.0))], game_time=t).sightings["ENEMY:Ahri"].track
+    assert len(tr) >= MIN_TRACK_KEEP
+
+
+def test_dead_unit_track_is_forgotten_and_restarts_fresh():
+    sm = StateManager()
+    sm.update([det("Ahri", xy=(1.0, 1.0))], game_time=10.0)
+    sm.update([det("Ahri", xy=(2.0, 2.0))], game_time=10.125)
+    sm.update([], game_time=11.0, dead_keys={"ENEMY:Ahri"})
+    ws = sm.update([det("Ahri", xy=(5.0, 5.0))], game_time=20.0)  # respawned elsewhere
+    assert ws.sightings["ENEMY:Ahri"].track == ((20.0, 5.0, 5.0),)  # no stale pre-death points
