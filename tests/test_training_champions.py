@@ -7,6 +7,11 @@ def test_missing_champions_lists_new_ones():
     assert missing_champions(["Ahri"], ["Ahri", "Aatrox"]) == []
 
 
+def test_missing_champions_is_case_insensitive():
+    # Data Dragon 'Fiddlesticks' vs model 'FiddleSticks' -> not missing
+    assert missing_champions(["Fiddlesticks"], ["FiddleSticks"]) == []
+
+
 def test_current_champion_keys_from_datadragon():
     calls = []
 

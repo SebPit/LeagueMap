@@ -5,6 +5,7 @@ CommunityDragon codename mapping is needed. We circle-mask them to look like
 minimap blips and cache to disk. The HTTP fetch is injected for testing.
 """
 import io
+import json
 
 from PIL import Image
 
@@ -25,23 +26,36 @@ def test_circle_mask_makes_corners_transparent_center_opaque():
 
 
 def test_icon_path_fetches_masks_and_caches(tmp_path):
-    calls = []
+    icon_calls = []
 
     def fake_fetch(url):
-        calls.append(url)
+        if "champion.json" in url:
+            return json.dumps({"data": {"Ahri": {}}}).encode()
+        icon_calls.append(url)
         return _png_bytes()
 
     icons = ChampionIcons(cache_dir=tmp_path, version="14.1.1", fetch=fake_fetch, size=48)
     path = icons.icon_path("Ahri")
 
     assert path.exists()
-    assert len(calls) == 1
+    assert len(icon_calls) == 1
     img = Image.open(path)
     assert img.size == (48, 48)
     assert img.getpixel((0, 0))[3] == 0  # masked round
 
     assert icons.icon_path("Ahri") == path  # cached
-    assert len(calls) == 1                  # no second download
+    assert len(icon_calls) == 1             # no second download
+
+
+def test_icon_path_canonicalizes_casing(tmp_path):
+    def fake_fetch(url):
+        if "champion.json" in url:
+            return json.dumps({"data": {"Fiddlesticks": {}}}).encode()
+        assert "Fiddlesticks.png" in url  # Data Dragon casing, not the model's "FiddleSticks"
+        return _png_bytes()
+
+    icons = ChampionIcons(cache_dir=tmp_path, version="14.1.1", fetch=fake_fetch)
+    assert icons.icon_path("FiddleSticks").name == "Fiddlesticks.png"
 
 
 def test_version_resolves_latest_via_fetch(tmp_path):

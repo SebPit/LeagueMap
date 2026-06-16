@@ -88,6 +88,14 @@ class LeagueMapApp:
         self._capture_gate = capture_gate
         self._last_ws_at = 0.0
 
+        # Snapshot the model's classes once now (before the loop runs) so the
+        # update check never touches the live model during inference.
+        self._update_checked = False
+        try:
+            self._model_classes = sorted(self.controller.detector.model.names.values())
+        except Exception:
+            self._model_classes = []
+
         self.log_console = LogConsole(log_file=LOG_FILE)
         setup_logging(
             logging.DEBUG if debug else logging.INFO, LOG_FILE, self.log_console.append_line
@@ -228,12 +236,16 @@ class LeagueMapApp:
         self.log.info("config saved")
 
     def _check_model_updates(self) -> None:
-        """Background: note in the control panel if the model lacks new champions."""
+        """Background, runs ONCE: note if the model lacks new champions, then stop."""
+        if self._update_checked:
+            return
+        self._update_checked = True
+        if not self._model_classes:
+            return
         try:
             from .training.champions import current_champion_keys, missing_champions
 
-            model_keys = sorted(self.controller.detector.model.names.values())
-            missing = missing_champions(current_champion_keys(), model_keys)
+            missing = missing_champions(current_champion_keys(), self._model_classes)
         except Exception as exc:
             self.log.debug("model-currency check skipped: %s", exc)
             return

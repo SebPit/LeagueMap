@@ -40,19 +40,33 @@ class ChampionIcons:
         self._version = version
         self._fetch = fetch or _default_fetch
         self.size = size
+        self._id_map = None
 
     def version(self) -> str:
         if self._version is None:
             self._version = json.loads(self._fetch(f"{_DDRAGON}/api/versions.json"))[0]
         return self._version
 
+    def _ddragon_id(self, champion_key: str) -> str:
+        """Canonical Data Dragon id for a key (case-insensitive; Fiddlesticks quirk)."""
+        if self._id_map is None:
+            try:
+                data = json.loads(
+                    self._fetch(f"{_DDRAGON}/cdn/{self.version()}/data/en_US/champion.json")
+                )["data"]
+                self._id_map = {cid.lower(): cid for cid in data}
+            except Exception:
+                self._id_map = {}
+        return self._id_map.get(champion_key.lower(), champion_key)
+
     def icon_path(self, champion_key: str) -> Path:
         """Cached circular icon for a champion key, downloading+masking if needed."""
         ver = self.version()
-        out = self.cache_dir / ver / f"{champion_key}.png"
+        key = self._ddragon_id(champion_key)
+        out = self.cache_dir / ver / f"{key}.png"
         if out.exists():
             return out
-        raw = self._fetch(f"{_DDRAGON}/cdn/{ver}/img/champion/{champion_key}.png")
+        raw = self._fetch(f"{_DDRAGON}/cdn/{ver}/img/champion/{key}.png")
         masked = circle_mask(Image.open(io.BytesIO(raw)), self.size)
         out.parent.mkdir(parents=True, exist_ok=True)
         masked.save(out)

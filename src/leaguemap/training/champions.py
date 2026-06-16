@@ -28,5 +28,8 @@ def model_champion_keys(model_path) -> list[str]:
 
 
 def missing_champions(current: list[str], model: list[str]) -> list[str]:
-    """Champions live on the current patch that the model can't classify."""
-    return sorted(set(current) - set(model))
+    """Champions live on the current patch that the model can't classify.
+
+    Case-insensitive (Data Dragon 'Fiddlesticks' vs internal 'FiddleSticks')."""
+    have = {k.lower() for k in model}
+    return sorted(c for c in current if c.lower() not in have)

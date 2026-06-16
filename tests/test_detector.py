@@ -38,6 +38,12 @@ def test_filter_to_roster_drops_off_roster_champions():
     assert [d.champion_key for d in kept] == ["Aatrox", "Amumu"]
 
 
+def test_filter_to_roster_is_case_insensitive_and_canonicalizes():
+    dets = [RawDetection("FiddleSticks", (10.0, 20.0), 0.9)]
+    kept = filter_to_roster(dets, allowed_keys={"Fiddlesticks", "Ahri"})
+    assert [d.champion_key for d in kept] == ["Fiddlesticks"]  # matched + canonicalized
+
+
 @pytest.mark.skipif(
     not _MODEL.exists() or not _SAMPLE.exists(), reason="pretrained model / sample frame not present"
 )

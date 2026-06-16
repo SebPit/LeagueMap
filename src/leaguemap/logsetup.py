@@ -7,6 +7,7 @@ that forwards formatted lines to the GUI debug console.
 from __future__ import annotations
 
 import logging
+from collections import deque
 from pathlib import Path
 
 LOGGER_NAME = "leaguemap"
@@ -19,7 +20,7 @@ class CallbackLogHandler(logging.Handler):
 
     def __init__(self, callback=None) -> None:
         super().__init__()
-        self.records: list[str] = []
+        self.records = deque(maxlen=5000)  # bounded so RAM can't grow over a long session
         self.callback = callback
 
     def emit(self, record) -> None:

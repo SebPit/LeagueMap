@@ -7,7 +7,7 @@ or a per-match classifier (Phase 2); the model supplies location + a candidate.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 @dataclass(frozen=True)
@@ -32,9 +32,15 @@ def parse_detections(class_ids, centers, confidences, names) -> list[RawDetectio
 
 
 def filter_to_roster(dets, allowed_keys) -> list[RawDetection]:
-    """Keep only detections whose champion is actually in this game."""
-    allowed = set(allowed_keys)
-    return [d for d in dets if d.champion_key in allowed]
+    """Keep detections whose champion is in this game; match case-insensitively
+    and canonicalize the key to the roster's spelling (Fiddlesticks quirk)."""
+    canonical = {k.lower(): k for k in allowed_keys}
+    out: list[RawDetection] = []
+    for d in dets:
+        key = canonical.get(d.champion_key.lower())
+        if key is not None:
+            out.append(d if key == d.champion_key else replace(d, champion_key=key))
+    return out
 
 
 class Detector:
