@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual envs
+.venv/
+venv/
+
+# Cloned prior-art repos (mined for reference, not vendored)
+reference/
+
+# Large/local artifacts: model weights, champion icons, calibration, datasets
+data/models/
+data/icons/
+data/datasets/
+data/calibration/
+data/validation/
+*.pt
+*.onnx
+*.engine
+*.npz
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
