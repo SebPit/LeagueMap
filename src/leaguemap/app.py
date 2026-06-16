@@ -103,6 +103,7 @@ class LeagueMapApp:
         self.control_panel.stop_clicked.connect(self.stop)
         self.control_panel.calibrate_clicked.connect(self.calibrate)
         self.control_panel.debug_clicked.connect(self._show_console)
+        self.control_panel.selection_changed.connect(self._on_selection_changed)
 
         self._perception = QTimer()
         self._perception.timeout.connect(self._safe_tick)
@@ -111,8 +112,13 @@ class LeagueMapApp:
 
     # --- loop callbacks --------------------------------------------------
     def _on_roster(self, roster) -> None:
-        self.control_panel.set_roster(roster)
+        self.control_panel.set_roster(roster, self._cfg.get("tracked_roles"))
         self.log.info("game roster loaded: %s", [p.champion_key for p in roster.players])
+
+    def _on_selection_changed(self) -> None:
+        # Remember which *roles* are tracked so they carry to the next game.
+        if self.control_panel.has_roster():
+            self._cfg["tracked_roles"] = sorted(self.control_panel.tracked_roles())
 
     def _on_game_ended(self) -> None:
         """Game ended/left — reset to a clean waiting state, ready for the next game."""
@@ -215,6 +221,7 @@ class LeagueMapApp:
                 "update_hz": self.control_panel.update_hz(),
                 "panel_geom": [pg.x(), pg.y(), pg.width(), pg.height()],
                 "map_geom": [mg.x(), mg.y(), mg.width(), mg.height()],
+                "tracked_roles": self._cfg.get("tracked_roles", []),
             },
         )
         self.log.info("config saved")
@@ -309,9 +316,11 @@ def _dev_roster() -> Roster:
     """A fake 5v5 whose champions match what the dev sample frame contains."""
     enemies = ["Amumu", "Aatrox", "Sivir", "Vladimir", "Kled"]
     allies = ["Gwen", "Corki", "Heimerdinger", "Ahri", "Lux"]
-    players = [PlayerEntry(k, k, "CHAOS", f"E{i}") for i, k in enumerate(enemies)]
+    roles = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"]
+    players = [PlayerEntry(k, k, "CHAOS", f"E{i}", position=roles[i]) for i, k in enumerate(enemies)]
     players += [
-        PlayerEntry(k, k, "ORDER", f"A{i}", is_active=(i == 0)) for i, k in enumerate(allies)
+        PlayerEntry(k, k, "ORDER", f"A{i}", is_active=(i == 0), position=roles[i])
+        for i, k in enumerate(allies)
     ]
     return Roster(players=tuple(players), active_team="ORDER")
 

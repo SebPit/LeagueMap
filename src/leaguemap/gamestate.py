@@ -36,6 +36,7 @@ class PlayerEntry:
     is_active: bool = False  # the local player
     is_dead: bool = False
     respawn_timer: float = 0.0
+    position: str = ""       # TOP | JUNGLE | MIDDLE | BOTTOM | UTILITY | ""
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,7 @@ def parse_roster(allgamedata: dict) -> Roster:
             is_active=is_active,
             is_dead=bool(p.get("isDead", False)),
             respawn_timer=float(p.get("respawnTimer", 0.0) or 0.0),
+            position=(p.get("position", "") or "").upper(),
         )
         if is_active:
             active_team = entry.team

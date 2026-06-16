@@ -9,6 +9,7 @@ DEFAULTS = {
     "update_hz": 8,       # perception cadence
     "panel_geom": None,   # [x, y, w, h] or None
     "map_geom": None,     # [x, y, w, h] or None
+    "tracked_roles": [],  # ["ENEMY:MIDDLE", ...] — persisted across games
 }
 
 

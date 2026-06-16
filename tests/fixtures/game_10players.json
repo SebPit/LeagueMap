@@ -7,16 +7,16 @@
     "mapNumber": 11
   },
   "allPlayers": [
-    { "championName": "Garen",    "rawChampionName": "game_character_displayname_Garen",      "team": "ORDER", "summonerName": "MyName" },
-    { "championName": "Kha'Zix",  "rawChampionName": "game_character_displayname_Khazix",      "team": "ORDER", "summonerName": "AllyJungle" },
-    { "championName": "Wukong",   "rawChampionName": "game_character_displayname_MonkeyKing",  "team": "ORDER", "summonerName": "AllyMid" },
-    { "championName": "Lux",      "rawChampionName": "game_character_displayname_Lux",         "team": "ORDER", "summonerName": "AllyBot" },
-    { "championName": "Thresh",   "rawChampionName": "game_character_displayname_Thresh",      "team": "ORDER", "summonerName": "AllySupp" },
-    { "championName": "Darius",   "rawChampionName": "game_character_displayname_Darius",      "team": "CHAOS", "summonerName": "EnemyTop", "isDead": true, "respawnTimer": 15.0 },
-    { "championName": "Lee Sin",  "rawChampionName": "game_character_displayname_LeeSin",      "team": "CHAOS", "summonerName": "EnemyJungle" },
-    { "championName": "Ahri",     "rawChampionName": "game_character_displayname_Ahri",        "team": "CHAOS", "summonerName": "EnemyMid" },
-    { "championName": "Ezreal",   "rawChampionName": "game_character_displayname_Ezreal",      "team": "CHAOS", "summonerName": "EnemyBot" },
-    { "championName": "Nautilus", "rawChampionName": "game_character_displayname_Nautilus",    "team": "CHAOS", "summonerName": "EnemySupp" }
+    { "championName": "Garen",    "rawChampionName": "game_character_displayname_Garen",      "team": "ORDER", "summonerName": "MyName",      "position": "TOP" },
+    { "championName": "Kha'Zix",  "rawChampionName": "game_character_displayname_Khazix",      "team": "ORDER", "summonerName": "AllyJungle",  "position": "JUNGLE" },
+    { "championName": "Wukong",   "rawChampionName": "game_character_displayname_MonkeyKing",  "team": "ORDER", "summonerName": "AllyMid",     "position": "MIDDLE" },
+    { "championName": "Lux",      "rawChampionName": "game_character_displayname_Lux",         "team": "ORDER", "summonerName": "AllyBot",     "position": "BOTTOM" },
+    { "championName": "Thresh",   "rawChampionName": "game_character_displayname_Thresh",      "team": "ORDER", "summonerName": "AllySupp",    "position": "UTILITY" },
+    { "championName": "Darius",   "rawChampionName": "game_character_displayname_Darius",      "team": "CHAOS", "summonerName": "EnemyTop",    "position": "TOP", "isDead": true, "respawnTimer": 15.0 },
+    { "championName": "Lee Sin",  "rawChampionName": "game_character_displayname_LeeSin",      "team": "CHAOS", "summonerName": "EnemyJungle", "position": "JUNGLE" },
+    { "championName": "Ahri",     "rawChampionName": "game_character_displayname_Ahri",        "team": "CHAOS", "summonerName": "EnemyMid",    "position": "MIDDLE" },
+    { "championName": "Ezreal",   "rawChampionName": "game_character_displayname_Ezreal",      "team": "CHAOS", "summonerName": "EnemyBot",    "position": "BOTTOM" },
+    { "championName": "Nautilus", "rawChampionName": "game_character_displayname_Nautilus",    "team": "CHAOS", "summonerName": "EnemySupp",   "position": "UTILITY" }
   ],
   "events": { "Events": [] }
 }

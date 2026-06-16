@@ -31,6 +31,7 @@ class ControlPanel(QWidget):
         super().__init__(parent)
         self.setWindowTitle("LeagueMap — Control")
         self._checks: dict[str, QCheckBox] = {}
+        self._roster = None
         self._build()
 
     def _build(self) -> None:
@@ -57,7 +58,6 @@ class ControlPanel(QWidget):
         self.expiry.setValue(60)
         self.expiry_label = QLabel("Hide after: 60s")
         self.expiry.valueChanged.connect(lambda v: self.expiry_label.setText(f"Hide after: {v}s"))
-        self.expiry.valueChanged.connect(lambda _v: self.selection_changed.emit())
         root.addWidget(self.expiry_label)
         root.addWidget(self.expiry)
 
@@ -78,24 +78,39 @@ class ControlPanel(QWidget):
     def set_status(self, text: str) -> None:
         self.status.setText(text)
 
-    def set_roster(self, roster) -> None:
+    def set_roster(self, roster, tracked_roles=None) -> None:
+        from .tracking import default_tracked_keys
+
         for cb in self._checks.values():
             cb.setParent(None)
         self._checks.clear()
+        self._roster = roster
 
         labels = roster.team_labels()
-        # enemies first, then allies, each alphabetical
+        checked = default_tracked_keys(roster, tracked_roles or [])
+        # enemies first, then allies, ordered by role then name
         players = sorted(
             roster.players,
-            key=lambda p: (labels.get(p.champion_key) != "ENEMY", p.champion_key),
+            key=lambda p: (labels.get(p.champion_key) != "ENEMY", p.position, p.champion_key),
         )
         for p in players:
             is_enemy = labels.get(p.champion_key) == "ENEMY"
-            cb = QCheckBox(f"{p.display_name or p.champion_key} ({'enemy' if is_enemy else 'ally'})")
-            cb.setChecked(is_enemy)
+            role = f" — {p.position.title()}" if p.position else ""
+            cb = QCheckBox(f"{p.display_name or p.champion_key} ({'enemy' if is_enemy else 'ally'}{role})")
+            cb.setChecked(p.champion_key in checked)
             cb.toggled.connect(lambda _checked: self.selection_changed.emit())
             self._checks[p.champion_key] = cb
             self.champ_layout.addWidget(cb)
+
+    def has_roster(self) -> bool:
+        return bool(self._checks)
+
+    def tracked_roles(self) -> set[str]:
+        from .tracking import tracked_roles_of
+
+        if self._roster is None:
+            return set()
+        return tracked_roles_of(self._roster, self.selected_champions())
 
     def clear_roster(self) -> None:
         for cb in self._checks.values():
