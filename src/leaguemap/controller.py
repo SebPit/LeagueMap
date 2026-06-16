@@ -19,6 +19,7 @@ class Controller:
         capture_factory,
         on_world_state,
         on_roster=None,
+        capture_gate=None,
     ) -> None:
         self.detector = detector
         self.geometry = geometry
@@ -26,6 +27,7 @@ class Controller:
         self.capture_factory = capture_factory      # (geometry) -> CaptureSource
         self.on_world_state = on_world_state         # (WorldState, tracked_keys, max_age) -> None
         self.on_roster = on_roster or (lambda r: None)
+        self.capture_gate = capture_gate             # () -> bool; skip capture when False
 
         self._engine: PerceptionEngine | None = None
         self._roster_keys: tuple[str, ...] | None = None
@@ -56,6 +58,9 @@ class Controller:
             self._roster_keys = keys
             self.tracked_keys = {p.champion_key for p in roster.enemies()}
             self.on_roster(roster)
+
+        if self.capture_gate is not None and not self.capture_gate():
+            return  # roster updated, but don't capture (e.g. League not in front)
 
         ws = self._engine.step(game_time, roster_keys=set(self._roster_keys))
         if ws is not None:

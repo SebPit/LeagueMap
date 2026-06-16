@@ -10,7 +10,7 @@ import argparse
 import sys
 from pathlib import Path
 
-DEFAULT_MODEL = "data/models/boboyes/yolo11n-minimap.pt"
+DEFAULT_MODEL = "data/models/boboyes/yolo11s-minimap.pt"
 DEFAULT_SAMPLE = "reference/DeeperLeague/example_cropped_image.png"
 DEFAULT_BACKGROUND = "reference/DeeperLeague/assets/lolmap.png"
 
@@ -31,15 +31,9 @@ def _snapshot() -> int:
         return 1
     rect = MinimapGeometry.load(calib).capture_rect()
 
-    try:
-        from .capture import BetterCamCaptureSource
+    from .capture import MSSCaptureSource
 
-        src, backend = BetterCamCaptureSource(rect), "BetterCam"
-    except Exception as exc:
-        log.warning("BetterCam failed (%s) -> mss", exc)
-        from .capture import MSSCaptureSource
-
-        src, backend = MSSCaptureSource(rect), "mss"
+    src, backend = MSSCaptureSource(rect), "mss"
 
     frame = None
     for _ in range(15):  # BetterCam may need a few grabs for the first frame
@@ -69,6 +63,7 @@ def main(argv=None) -> int:
     parser.add_argument("--background", default=DEFAULT_BACKGROUND, help="map window backdrop")
     parser.add_argument("--calibrate", action="store_true", help="(live) capture 4 corners and save")
     parser.add_argument("--snapshot", action="store_true", help="capture the calibrated minimap once and save it")
+    parser.add_argument("--fast", action="store_true", help="(live) use BetterCam instead of mss capture")
     parser.add_argument("--debug", action="store_true", help="verbose logging in the debug console")
     args = parser.parse_args(argv)
 
@@ -101,7 +96,7 @@ def main(argv=None) -> int:
     if args.dev:
         app = build_dev_app(args.model, args.sample, background_path=args.background, debug=args.debug)
     else:
-        app = build_live_app(args.model, background_path=args.background, debug=args.debug)
+        app = build_live_app(args.model, background_path=args.background, debug=args.debug, fast=args.fast)
 
     app.show()
     return qt.exec()

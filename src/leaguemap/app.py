@@ -60,6 +60,7 @@ class LeagueMapApp:
         gamestate_reader,
         capture_factory,
         league_running=None,
+        capture_gate=None,
         icon_provider=None,
         background_path: str | None = None,
         calibration_path=DEFAULT_CALIBRATION,
@@ -75,8 +76,10 @@ class LeagueMapApp:
             capture_factory,
             on_world_state=self._on_world_state,
             on_roster=self._on_roster,
+            capture_gate=capture_gate,
         )
         self._league_running = league_running or window_locator.league_running
+        self._capture_gate = capture_gate
         self._last_ws_at = 0.0
 
         self.log_console = LogConsole(log_file=LOG_FILE)
@@ -119,11 +122,12 @@ class LeagueMapApp:
     def _update_status(self) -> None:
         if time.monotonic() - self._last_ws_at < 2.0:
             return  # actively tracking; perception loop owns the status
-        running = self._league_running()
-        if not running:
+        if not self._league_running():
             self._set_status("League not running")
         elif self.controller.geometry is None:
             self._set_status("League running — click Calibrate")
+        elif self._capture_gate is not None and not self._capture_gate():
+            self._set_status("Tab INTO League — it must be the front window to capture")
         else:
             self._set_status("Ready — waiting for a game…")
 
@@ -177,6 +181,7 @@ def build_live_app(
     calibration_path=DEFAULT_CALIBRATION,
     background_path: str | None = None,
     debug: bool = False,
+    fast: bool = False,
 ) -> LeagueMapApp:
     from .capture import BetterCamCaptureSource, MSSCaptureSource, SnapshotCapture
     from .detector import Detector
@@ -191,7 +196,7 @@ def build_live_app(
         geometry is not None,
         geometry.capture_rect() if geometry else None,
     )
-    detector = Detector(model_path)
+    detector = Detector(model_path, conf=0.2)  # lower conf + roster mask -> better recall
     client = make_client()
     conn = {"in": False, "warned": False}
 
@@ -222,16 +227,18 @@ def build_live_app(
 
     def capture_factory(geom):
         rect = geom.capture_rect()
-        try:
-            src = BetterCamCaptureSource(rect)
-            log.info("capture: BetterCam OK for rect=%s", rect)
-        except Exception as exc:
-            log.warning("capture: BetterCam failed (%s) -> falling back to mss", exc)
+        src = None
+        if fast:
+            try:
+                src = BetterCamCaptureSource(rect)
+                log.info("capture: BetterCam OK for rect=%s", rect)
+            except Exception as exc:
+                log.warning("capture: BetterCam failed (%s) -> mss", exc)
+        if src is None:
             src = MSSCaptureSource(rect)
             log.info("capture: mss OK for rect=%s", rect)
-        if debug:
-            src = SnapshotCapture(src, Path("data/snapshots/first_frame.png"), logger=log)
-        return src
+        # Always save the first captured frame so we can see exactly what's grabbed.
+        return SnapshotCapture(src, Path("data/snapshots/first_frame.png"), logger=log)
 
     return LeagueMapApp(
         detector=detector,
@@ -239,6 +246,7 @@ def build_live_app(
         gamestate_reader=reader,
         capture_factory=capture_factory,
         league_running=window_locator.league_running,
+        capture_gate=window_locator.league_is_foreground,
         icon_provider=make_icon_provider(ChampionIcons()),
         background_path=background_path,
         calibration_path=calibration_path,

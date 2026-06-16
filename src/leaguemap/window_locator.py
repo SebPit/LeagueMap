@@ -23,6 +23,22 @@ def league_in_game() -> bool:
     return _any_process({GAME_PROCESS})
 
 
+def foreground_title() -> str:
+    """Title of the currently focused window ('' if unknown)."""
+    try:
+        import pygetwindow as gw
+
+        w = gw.getActiveWindow()
+        return w.title if w else ""
+    except Exception:
+        return ""
+
+
+def league_is_foreground() -> bool:
+    """True only when the League game window is the active/front window."""
+    return foreground_title() == LEAGUE_TITLE
+
+
 def _any_process(names: set[str]) -> bool:
     try:
         import psutil

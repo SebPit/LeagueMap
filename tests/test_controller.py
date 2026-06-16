@@ -91,6 +91,23 @@ def test_set_geometry_forces_engine_rebuild():
     assert len(roster_calls) == 2  # engine rebuilt with the new geometry
 
 
+def test_controller_skips_capture_when_gate_blocks_but_keeps_roster():
+    roster = load_roster()
+    ws_calls, roster_calls = [], []
+    c = Controller(
+        detector=StubDetector(),
+        geometry=MinimapGeometry(CORNERS),
+        gamestate_reader=lambda: (300.0, roster),
+        capture_factory=lambda g: ImageCaptureSource([FRAME, FRAME]),
+        on_world_state=lambda *a: ws_calls.append(a),
+        on_roster=lambda r: roster_calls.append(r),
+        capture_gate=lambda: False,  # e.g. League not in foreground
+    )
+    c.tick()
+    assert len(roster_calls) == 1  # roster / champ list still updates
+    assert ws_calls == []          # but nothing is captured while gated
+
+
 def test_controller_recovers_if_engine_build_fails_once():
     """A one-off capture/engine build failure must not corrupt state into a
     permanent 'NoneType has no attribute step' crash — it should retry."""

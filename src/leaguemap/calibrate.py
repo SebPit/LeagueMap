@@ -7,7 +7,7 @@ glue — there is no headless test for the click interaction.
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 _ORDER = ["top-left", "top-right", "bottom-right", "bottom-left"]
@@ -21,8 +21,15 @@ class CalibrationOverlay(QWidget):
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setCursor(Qt.CrossCursor)
-        self.showFullScreen()
         self._points: list[tuple[int, int]] = []
+        # Always calibrate on the PRIMARY monitor (where League runs).
+        screen = QGuiApplication.primaryScreen()
+        try:
+            self.setScreen(screen)
+        except Exception:
+            pass
+        self.setGeometry(screen.geometry())
+        self.showFullScreen()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         gp = event.globalPosition().toPoint()
