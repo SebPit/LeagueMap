@@ -9,6 +9,32 @@ from dataclasses import dataclass
 from typing import Optional, Protocol, runtime_checkable
 
 LEAGUE_TITLE = "League of Legends (TM) Client"
+GAME_PROCESS = "League of Legends.exe"   # the in-match game client
+CLIENT_PROCESS = "LeagueClient.exe"      # the launcher/lobby
+
+
+def league_running() -> bool:
+    """True if the League game OR launcher process is running (psutil)."""
+    return _any_process({GAME_PROCESS, CLIENT_PROCESS})
+
+
+def league_in_game() -> bool:
+    """True if the in-match game process is running."""
+    return _any_process({GAME_PROCESS})
+
+
+def _any_process(names: set[str]) -> bool:
+    try:
+        import psutil
+    except Exception:
+        return False
+    for proc in psutil.process_iter(["name"]):
+        try:
+            if proc.info.get("name") in names:
+                return True
+        except Exception:
+            continue
+    return False
 
 
 @dataclass(frozen=True)

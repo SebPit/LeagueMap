@@ -32,7 +32,14 @@ class Controller:
         self.tracked_keys: set[str] = set()
         self.max_age = 60.0
 
+    def set_geometry(self, geometry) -> None:
+        """Apply a (re)calibration; the engine rebuilds on the next tick."""
+        self.geometry = geometry
+        self._roster_keys = None  # force rebuild with the new geometry
+
     def tick(self) -> None:
+        if self.geometry is None:
+            return  # not calibrated yet
         data = self.read_game()
         if data is None:
             return  # no live game

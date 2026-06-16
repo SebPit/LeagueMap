@@ -66,6 +66,30 @@ def test_controller_builds_engine_and_emits_worldstate_with_enemy_default_tracki
     assert "Ahri" in c.tracked_keys  # default tracking = enemies
 
 
+def test_controller_skips_when_not_yet_calibrated():
+    ws_calls = []
+    c = Controller(
+        detector=StubDetector(),
+        geometry=None,  # not calibrated yet
+        gamestate_reader=lambda: (300.0, load_roster()),
+        capture_factory=lambda g: ImageCaptureSource([FRAME]),
+        on_world_state=lambda *a: ws_calls.append(a),
+    )
+    c.tick()
+    assert ws_calls == []
+
+
+def test_set_geometry_forces_engine_rebuild():
+    roster = load_roster()
+    roster_calls = []
+    c = make_controller(reader=lambda: (300.0, roster), frames=4, on_roster=lambda r: roster_calls.append(r))
+    c.tick()
+    assert len(roster_calls) == 1
+    c.set_geometry(MinimapGeometry(CORNERS))  # recalibrated
+    c.tick()
+    assert len(roster_calls) == 2  # engine rebuilt with the new geometry
+
+
 def test_controller_does_not_rebuild_engine_for_same_game():
     roster = load_roster()
     roster_calls = []

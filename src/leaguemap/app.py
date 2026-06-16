@@ -1,22 +1,50 @@
-"""Application assembly: wire the control panel + map window + controller loop.
+"""Application assembly: control panel + map window + the live loop.
 
-`build_live_app` is the real Windows app (BetterCam capture, 2999 API, file
-calibration). `build_dev_app` swaps in a recorded frame + a fake game so the
-whole UI runs anywhere — including headless, for validation.
+Behaviour:
+- A slow status poll detects whether League is running and whether we're
+  calibrated, and updates the control-panel status.
+- The Calibrate button launches the 4-corner overlay, saves, and applies the
+  geometry live.
+- A ~10 Hz perception loop runs continuously; each tick reads the 2999 clock +
+  roster, captures the minimap, detects + maps, and updates the map window. It
+  no-ops cleanly until calibrated and in a game.
+
+`build_live_app` is the real Windows app; `build_dev_app` swaps in a recorded
+frame + fake game so the whole thing runs anywhere.
 """
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
 
+from . import window_locator
 from .calibration import MinimapGeometry
 from .control_panel import ControlPanel
 from .controller import Controller
 from .gamestate import PlayerEntry, Roster
+from .icons import ChampionIcons
 from .map_window import MapWindow
 
 DEFAULT_CALIBRATION = Path("data/calibration/minimap.json")
+
+
+def make_icon_provider(icons: ChampionIcons):
+    """A champion_key -> QPixmap provider (cached; null pixmap on failure)."""
+    from PySide6.QtGui import QPixmap
+
+    cache: dict[str, QPixmap] = {}
+
+    def provider(key: str):
+        if key not in cache:
+            try:
+                cache[key] = QPixmap(str(icons.icon_path(key)))
+            except Exception:
+                cache[key] = QPixmap()  # -> dot fallback
+        return cache[key]
+
+    return provider
 
 
 class LeagueMapApp:
@@ -27,10 +55,14 @@ class LeagueMapApp:
         geometry,
         gamestate_reader,
         capture_factory,
+        league_running=None,
+        icon_provider=None,
         background_path: str | None = None,
+        calibration_path=DEFAULT_CALIBRATION,
     ) -> None:
+        self.calibration_path = Path(calibration_path)
         self.control_panel = ControlPanel()
-        self.map_window = MapWindow(background_path)
+        self.map_window = MapWindow(background_path, icon_provider=icon_provider)
         self.controller = Controller(
             detector,
             geometry,
@@ -39,28 +71,65 @@ class LeagueMapApp:
             on_world_state=self._on_world_state,
             on_roster=self._on_roster,
         )
-        self._timer = QTimer()
-        self._timer.timeout.connect(self.controller.tick)
+        self._league_running = league_running or window_locator.league_running
+        self._last_ws_at = 0.0
+
         self.control_panel.start_clicked.connect(self.start)
         self.control_panel.stop_clicked.connect(self.stop)
+        self.control_panel.calibrate_clicked.connect(self.calibrate)
 
+        self._perception = QTimer()
+        self._perception.timeout.connect(self.controller.tick)
+        self._status = QTimer()
+        self._status.timeout.connect(self._update_status)
+
+    # --- loop callbacks --------------------------------------------------
     def _on_roster(self, roster) -> None:
         self.control_panel.set_roster(roster)
-        self.control_panel.set_status("Game live — tracking")
 
-    def _on_world_state(self, ws, tracked, max_age) -> None:
-        tracked = self.control_panel.selected_champions() or tracked
-        self.map_window.set_state(ws, tracked, self.control_panel.max_age())
+    def _on_world_state(self, ws, tracked, _max_age) -> None:
+        self._last_ws_at = time.monotonic()
+        chosen = self.control_panel.selected_champions() or tracked
+        self.map_window.set_state(ws, chosen, self.control_panel.max_age())
+        self.control_panel.set_status(f"In game — tracking {len(chosen)} champ(s)")
+
+    def _update_status(self) -> None:
+        if time.monotonic() - self._last_ws_at < 2.0:
+            return  # actively tracking; perception loop owns the status
+        if not self._league_running():
+            self.control_panel.set_status("League not running")
+        elif self.controller.geometry is None:
+            self.control_panel.set_status("League running — click Calibrate")
+        else:
+            self.control_panel.set_status("Ready — waiting for a game…")
+
+    # --- actions ---------------------------------------------------------
+    def calibrate(self) -> None:
+        from .calibrate import CalibrationOverlay
+
+        self._overlay = CalibrationOverlay()
+
+        def on_corners(points):
+            geom = MinimapGeometry(corners_screen=points)
+            self.calibration_path.parent.mkdir(parents=True, exist_ok=True)
+            geom.save(self.calibration_path)
+            self.controller.set_geometry(geom)
+            self.control_panel.set_status("Calibrated ✓ — waiting for a game…")
+
+        self._overlay.corners_captured.connect(on_corners)
+        self._overlay.show()
 
     def start(self) -> None:
-        self._timer.start(max(1, int(1000 / self.control_panel.update_hz())))
+        self._perception.start(max(1, int(1000 / self.control_panel.update_hz())))
 
     def stop(self) -> None:
-        self._timer.stop()
+        self._perception.stop()
 
     def show(self) -> None:
         self.control_panel.show()
         self.map_window.show()
+        self._status.start(1500)
+        self.start()  # auto-run; no-ops until calibrated + in game
 
 
 def build_live_app(
@@ -70,7 +139,8 @@ def build_live_app(
     from .detector import Detector
     from .gamestate import make_client, read_game
 
-    geometry = MinimapGeometry.load(calibration_path)
+    calibration_path = Path(calibration_path)
+    geometry = MinimapGeometry.load(calibration_path) if calibration_path.exists() else None
     detector = Detector(model_path)
     client = make_client()
 
@@ -88,7 +158,10 @@ def build_live_app(
         geometry=geometry,
         gamestate_reader=reader,
         capture_factory=capture_factory,
+        league_running=window_locator.league_running,
+        icon_provider=make_icon_provider(ChampionIcons()),
         background_path=background_path,
+        calibration_path=calibration_path,
     )
 
 
@@ -128,5 +201,8 @@ def build_dev_app(model_path, sample_path, background_path: str | None = None) -
         geometry=geometry,
         gamestate_reader=reader,
         capture_factory=capture_factory,
+        league_running=lambda: True,
+        icon_provider=make_icon_provider(ChampionIcons()),
         background_path=background_path,
+        calibration_path=DEFAULT_CALIBRATION,
     )

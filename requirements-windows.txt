@@ -10,4 +10,5 @@ supervision>=0.22
 pyside6>=6.6
 bettercam>=1.0
 pygetwindow>=0.0.9
+psutil>=5.9
 mss>=9.0
