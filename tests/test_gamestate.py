@@ -42,6 +42,13 @@ def test_parse_roster_splits_allies_and_enemies_by_active_team():
     assert {p.champion_key for p in roster.enemies()} == {"Darius", "LeeSin", "Ahri", "Ezreal", "Nautilus"}
 
 
+def test_team_labels_marks_allies_and_enemies():
+    roster = parse_roster(load("game_10players.json"))
+    labels = roster.team_labels()
+    assert labels["Garen"] == "ALLY"   # active player's team (ORDER)
+    assert labels["Ahri"] == "ENEMY"   # CHAOS
+
+
 def test_fetch_allgamedata_calls_endpoint_and_returns_json():
     import httpx
 

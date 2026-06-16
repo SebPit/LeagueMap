@@ -25,9 +25,23 @@ python3 -m venv .venv
 .venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 ```
 
+## Run
+
+**Dev (no League needed — drives the whole UI on a recorded frame + fake game):**
+```bash
+python -m leaguemap --dev
+```
+
+**Live (Windows, League running):**
+```bash
+python -m leaguemap --calibrate   # once, in a custom game: click the 4 minimap corners
+python -m leaguemap               # start tracking; opens the control panel + map window
+```
+The control panel lists the 10 champions (enemies tracked by default); the map window is freely resizable onto a second screen, showing last-known positions with "last seen Xs ago" timers that fade and expire on the adjustable slider.
+
 ## Status
 
-Early implementation. Phase 0 (scaffold) → Phase 1 (pretrained pipeline) → conditional Phase 2 (self-train). See the spec's §9.
+Phase 1 pipeline complete and validated: live perception (capture → detect → roster-mask → world-map → last-known state) + the observer GUI, wired into a runnable app. Conditional Phase 2 (self-train) only if the §9 accuracy bar isn't met. The live capture / 2999 API / window detection / calibration run on Windows; everything else is validated headlessly in WSL.
 
 ## Acknowledgements / prior art
 

@@ -20,3 +20,10 @@ def test_image_source_yields_frames_in_order_then_none():
     assert np.array_equal(first, a)
     assert np.array_equal(second, b)
     assert src.grab() is None  # exhausted
+
+
+def test_image_source_loops_when_requested():
+    a = np.zeros((4, 4, 3), dtype=np.uint8)
+    src = ImageCaptureSource([a], loop=True)
+    assert src.grab() is not None
+    assert src.grab() is not None  # never exhausts while looping

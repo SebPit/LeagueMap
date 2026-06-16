@@ -1,0 +1,77 @@
+"""Tests for the Controller — the per-tick orchestration.
+
+Each tick: read the 2999 clock+roster; on a new game build the engine (live
+capture + detector + geometry) and default the tracked set to the enemies; then
+step the engine and push the WorldState out. Dependencies are injected so the
+loop is fully testable without Qt, a live game, or a real screen.
+"""
+import json
+from pathlib import Path
+
+import numpy as np
+
+from leaguemap.calibration import MinimapGeometry
+from leaguemap.capture import ImageCaptureSource
+from leaguemap.controller import Controller
+from leaguemap.detector import RawDetection
+from leaguemap.gamestate import parse_roster
+
+CORNERS = [(0, 0), (256, 0), (256, 256), (0, 256)]
+FRAME = np.zeros((256, 256, 3), dtype=np.uint8)
+
+
+def load_roster():
+    data = json.loads((Path(__file__).parent / "fixtures" / "game_10players.json").read_text())
+    return parse_roster(data)
+
+
+class StubDetector:
+    def detect(self, image, allowed_keys=None):
+        dets = [RawDetection("Ahri", (128.0, 128.0), 0.9)]  # Ahri is CHAOS (enemy) in the fixture
+        if allowed_keys is not None:
+            dets = [d for d in dets if d.champion_key in allowed_keys]
+        return dets
+
+
+def make_controller(reader, frames=2, on_world_state=None, on_roster=None):
+    return Controller(
+        detector=StubDetector(),
+        geometry=MinimapGeometry(CORNERS),
+        gamestate_reader=reader,
+        capture_factory=lambda g: ImageCaptureSource([FRAME] * frames),
+        on_world_state=on_world_state or (lambda *a: None),
+        on_roster=on_roster or (lambda r: None),
+    )
+
+
+def test_controller_is_idle_when_no_game():
+    ws_calls = []
+    make_controller(reader=lambda: None, on_world_state=lambda *a: ws_calls.append(a)).tick()
+    assert ws_calls == []
+
+
+def test_controller_builds_engine_and_emits_worldstate_with_enemy_default_tracking():
+    roster = load_roster()
+    ws_calls, roster_calls = [], []
+    c = make_controller(
+        reader=lambda: (300.0, roster),
+        on_world_state=lambda ws, tracked, max_age: ws_calls.append(ws),
+        on_roster=lambda r: roster_calls.append(r),
+    )
+    c.tick()
+
+    assert len(roster_calls) == 1
+    assert len(ws_calls) == 1
+    assert ws_calls[0].sightings["Ahri"].team == "ENEMY"
+    assert "Ahri" in c.tracked_keys  # default tracking = enemies
+
+
+def test_controller_does_not_rebuild_engine_for_same_game():
+    roster = load_roster()
+    roster_calls = []
+    c = make_controller(
+        reader=lambda: (300.0, roster), frames=3, on_roster=lambda r: roster_calls.append(r)
+    )
+    c.tick()
+    c.tick()
+    assert len(roster_calls) == 1  # engine/roster set up only once per game

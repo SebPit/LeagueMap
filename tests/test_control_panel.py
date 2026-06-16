@@ -1,0 +1,39 @@
+"""Offscreen tests for the ControlPanel selection logic."""
+import json
+from pathlib import Path
+
+from leaguemap.gamestate import parse_roster
+
+
+def _roster():
+    data = json.loads((Path(__file__).parent / "fixtures" / "game_10players.json").read_text())
+    return parse_roster(data)
+
+
+def test_control_panel_defaults_to_tracking_enemies(qapp):
+    from leaguemap.control_panel import ControlPanel
+
+    panel = ControlPanel()
+    panel.set_roster(_roster())
+
+    selected = panel.selected_champions()
+    assert selected == {"Darius", "LeeSin", "Ahri", "Ezreal", "Nautilus"}  # the enemies
+    assert "Garen" not in selected  # allies present but unchecked
+
+
+def test_control_panel_toggle_updates_selection(qapp):
+    from leaguemap.control_panel import ControlPanel
+
+    panel = ControlPanel()
+    panel.set_roster(_roster())
+    panel.set_champion_checked("Garen", True)
+
+    assert "Garen" in panel.selected_champions()
+
+
+def test_control_panel_max_age_reflects_slider(qapp):
+    from leaguemap.control_panel import ControlPanel
+
+    panel = ControlPanel()
+    panel.set_max_age(25)
+    assert panel.max_age() == 25.0

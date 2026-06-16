@@ -1,0 +1,53 @@
+"""Controller: one tick of the application loop, dependency-injected.
+
+Reads the 2999 clock + roster; on a new game it builds the perception engine
+(live capture for the calibrated rect + detector + geometry) and defaults the
+tracked set to the enemies; then steps the engine and pushes the WorldState out
+via callbacks. Qt-, game-, and screen-free so it stays fully testable.
+"""
+from __future__ import annotations
+
+from .engine import PerceptionEngine
+
+
+class Controller:
+    def __init__(
+        self,
+        detector,
+        geometry,
+        gamestate_reader,
+        capture_factory,
+        on_world_state,
+        on_roster=None,
+    ) -> None:
+        self.detector = detector
+        self.geometry = geometry
+        self.read_game = gamestate_reader          # () -> (game_time, Roster) | None
+        self.capture_factory = capture_factory      # (geometry) -> CaptureSource
+        self.on_world_state = on_world_state         # (WorldState, tracked_keys, max_age) -> None
+        self.on_roster = on_roster or (lambda r: None)
+
+        self._engine: PerceptionEngine | None = None
+        self._roster_keys: tuple[str, ...] | None = None
+        self.tracked_keys: set[str] = set()
+        self.max_age = 60.0
+
+    def tick(self) -> None:
+        data = self.read_game()
+        if data is None:
+            return  # no live game
+
+        game_time, roster = data
+        keys = tuple(p.champion_key for p in roster.players)
+        if keys != self._roster_keys:  # new game -> (re)build
+            self._roster_keys = keys
+            capture = self.capture_factory(self.geometry)
+            self._engine = PerceptionEngine(
+                capture, self.detector, self.geometry, team_of=roster.team_labels()
+            )
+            self.tracked_keys = {p.champion_key for p in roster.enemies()}
+            self.on_roster(roster)
+
+        ws = self._engine.step(game_time, roster_keys=set(self._roster_keys))
+        if ws is not None:
+            self.on_world_state(ws, self.tracked_keys, self.max_age)

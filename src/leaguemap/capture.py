@@ -21,13 +21,16 @@ class CaptureSource(Protocol):
 class ImageCaptureSource:
     """Replay a fixed list of BGR frames (dev / testing on a recording)."""
 
-    def __init__(self, frames) -> None:
+    def __init__(self, frames, loop: bool = False) -> None:
         self._frames = list(frames)
+        self._loop = loop
         self._i = 0
 
     def grab(self) -> Optional[np.ndarray]:
         if self._i >= len(self._frames):
-            return None
+            if not (self._loop and self._frames):
+                return None
+            self._i = 0
         frame = self._frames[self._i]
         self._i += 1
         return frame

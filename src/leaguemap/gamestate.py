@@ -51,6 +51,15 @@ class Roster:
             return []
         return [p for p in self.players if p.team != self.active_team]
 
+    def team_labels(self) -> dict[str, str]:
+        """champion_key -> 'ALLY' | 'ENEMY' relative to the local player."""
+        if not self.active_team:
+            return {p.champion_key: p.team for p in self.players}
+        return {
+            p.champion_key: ("ALLY" if p.team == self.active_team else "ENEMY")
+            for p in self.players
+        }
+
 
 def parse_roster(allgamedata: dict) -> Roster:
     """Build the roster and determine which team is the local player's."""
