@@ -1,0 +1,22 @@
+{
+  "activePlayer": { "summonerName": "MyName", "level": 9 },
+  "gameData": {
+    "gameMode": "CLASSIC",
+    "gameTime": 754.3,
+    "mapName": "Map11",
+    "mapNumber": 11
+  },
+  "allPlayers": [
+    { "championName": "Garen",    "rawChampionName": "game_character_displayname_Garen",      "team": "ORDER", "summonerName": "MyName" },
+    { "championName": "Kha'Zix",  "rawChampionName": "game_character_displayname_Khazix",      "team": "ORDER", "summonerName": "AllyJungle" },
+    { "championName": "Wukong",   "rawChampionName": "game_character_displayname_MonkeyKing",  "team": "ORDER", "summonerName": "AllyMid" },
+    { "championName": "Lux",      "rawChampionName": "game_character_displayname_Lux",         "team": "ORDER", "summonerName": "AllyBot" },
+    { "championName": "Thresh",   "rawChampionName": "game_character_displayname_Thresh",      "team": "ORDER", "summonerName": "AllySupp" },
+    { "championName": "Darius",   "rawChampionName": "game_character_displayname_Darius",      "team": "CHAOS", "summonerName": "EnemyTop" },
+    { "championName": "Lee Sin",  "rawChampionName": "game_character_displayname_LeeSin",      "team": "CHAOS", "summonerName": "EnemyJungle" },
+    { "championName": "Ahri",     "rawChampionName": "game_character_displayname_Ahri",        "team": "CHAOS", "summonerName": "EnemyMid" },
+    { "championName": "Ezreal",   "rawChampionName": "game_character_displayname_Ezreal",      "team": "CHAOS", "summonerName": "EnemyBot" },
+    { "championName": "Nautilus", "rawChampionName": "game_character_displayname_Nautilus",    "team": "CHAOS", "summonerName": "EnemySupp" }
+  ],
+  "events": { "Events": [] }
+}
