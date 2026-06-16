@@ -86,6 +86,9 @@ class MapWindow(QWidget):
                     p.setBrush(colour)
                     p.setPen(QColor(0, 0, 0) if it.is_live else QColor(70, 70, 70))
                     p.drawEllipse(QPointF(x, y), radius, radius)
-                p.setPen(QColor(255, 255, 255, int(255 * it.alpha)))
-                p.drawText(QPointF(x + radius + 3, y + 4), f"{it.champion_key}  {it.age_label}")
+                if it.age_label != "0s":  # only a timer when stale; no champion name
+                    label = QColor(_ALLY if it.team == "ALLY" else _ENEMY)
+                    label.setAlphaF(it.alpha)
+                    p.setPen(label)
+                    p.drawText(QPointF(x + radius + 3, y + 4), it.age_label)
         p.end()
