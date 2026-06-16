@@ -28,6 +28,8 @@ class PerceptionWorker(QThread):
         self._running = True
         self._last_status = None
         self._tracking = False
+        self._lr_at = 0.0
+        self._lr_val = False
 
     def run(self) -> None:  # runs on the worker thread
         # Route the controller's callbacks through our signals (-> GUI thread).
@@ -38,19 +40,31 @@ class PerceptionWorker(QThread):
 
         while self._running:
             self._tracking = False
-            try:
-                self.controller.tick()
-            except Exception:
-                log.exception("perception tick failed")
+            if self._is_league_running():  # cached; skip all work when League is closed
+                try:
+                    self.controller.tick()
+                except Exception:
+                    log.exception("perception tick failed")
             self._emit_status()
-            time.sleep(max(0.05, 1.0 / max(1, int(self.hz_provider()))))
+            # Full rate only while actively capturing; idle slowly otherwise so
+            # the refused HTTP + process scan don't starve the GUI thread.
+            hz = max(1, int(self.hz_provider())) if self._tracking else 2
+            time.sleep(1.0 / hz)
 
     def _on_ws(self, ws, tracked, max_age) -> None:
         self._tracking = True
         self.world_state.emit(ws, tracked, max_age)
 
+    def _is_league_running(self) -> bool:
+        # Cache the (expensive) process scan; refresh at most every ~1.5 s.
+        now = time.monotonic()
+        if now - self._lr_at > 1.5:
+            self._lr_at = now
+            self._lr_val = self.league_running()
+        return self._lr_val
+
     def _emit_status(self) -> None:
-        if not self.league_running():
+        if not self._is_league_running():
             s = "League not running"
         elif self.controller.geometry is None:
             s = "League running — click Calibrate"
