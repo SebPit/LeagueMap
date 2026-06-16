@@ -46,12 +46,8 @@ def build_render_items(world_state, mapper, tracked_keys, max_age: float) -> lis
     for key, s in world_state.tracked(tracked_keys).items():
         if s.age_seconds > max_age:
             continue
-        if s.is_live:
-            alpha = 1.0
-        elif max_age > 0:
-            alpha = max(MIN_ALPHA, 1.0 - s.age_seconds / max_age)
-        else:
-            alpha = 1.0
+        # Always fully visible — recency is conveyed by the timer, not by fading.
+        # Last-seen positions are the headline info, so they stay bright.
         items.append(
             RenderItem(
                 champion_key=key,
@@ -59,7 +55,7 @@ def build_render_items(world_state, mapper, tracked_keys, max_age: float) -> lis
                 map_px=mapper.to_image(s.world_xy),
                 age_label=format_age(s.age_seconds),
                 is_live=s.is_live,
-                alpha=alpha,
+                alpha=1.0,
             )
         )
     return items

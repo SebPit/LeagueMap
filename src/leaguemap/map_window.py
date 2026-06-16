@@ -8,9 +8,8 @@ dragging to a second monitor) just works.
 """
 from __future__ import annotations
 
-import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
 from .geometry import CoordMapper
@@ -28,22 +27,9 @@ class MapWindow(QWidget):
         self.setMinimumSize(200, 200)
         self._bg = QPixmap(background_path) if background_path else QPixmap()
         self._icon_provider = icon_provider  # (champion_key) -> QPixmap | None
-        self._gray_cache: dict[str, QPixmap] = {}
         self._ws = None
         self._tracked: set[str] = set()
         self._max_age = 60.0
-
-    def _gray(self, key: str, pixmap: QPixmap) -> QPixmap:
-        """Grayscale version of an icon (alpha preserved), cached per champion."""
-        if key not in self._gray_cache:
-            img = pixmap.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
-            w, h = img.width(), img.height()
-            arr = np.frombuffer(img.constBits(), np.uint8).reshape((h, w, 4)).copy()
-            lum = (arr[:, :, :3].astype(np.float32) @ np.array([0.3, 0.59, 0.11], np.float32)).astype(np.uint8)
-            arr[:, :, 0] = arr[:, :, 1] = arr[:, :, 2] = lum
-            data = arr.tobytes()
-            self._gray_cache[key] = QPixmap.fromImage(QImage(data, w, h, QImage.Format.Format_RGBA8888))
-        return self._gray_cache[key]
 
     def set_state(self, world_state, tracked_keys, max_age: float) -> None:
         self._ws = world_state
@@ -77,35 +63,38 @@ class MapWindow(QWidget):
             radius = max(12, side // 30)
             font = QFont()
             font.setBold(True)
-            font.setPointSize(max(12, side // 34))  # a bit bigger
+            font.setPointSize(max(12, side // 34))
             p.setFont(font)
+            fm = p.fontMetrics()
             for it in items:
                 x, y = it.map_px
                 colour = QColor(_ALLY if it.team == "ALLY" else _ENEMY)
-                # live = solid ring + full-colour icon; missing = dashed ring + grayscale
-                pen = QPen(colour, 3)
-                if not it.is_live:
-                    pen.setStyle(Qt.DashLine)
                 pixmap = self._icon_provider(it.champion_key) if self._icon_provider else None
+                # Last-seen (missing) champs are the headline: full colour, a BIGGER
+                # bold dashed ring; live champs get a normal solid ring.
+                if it.is_live:
+                    r, pen = radius, QPen(colour, 3)
+                else:
+                    r, pen = radius + 4, QPen(colour, 4)
+                    pen.setStyle(Qt.DashLine)
                 if pixmap is not None and not pixmap.isNull():
-                    draw = pixmap if it.is_live else self._gray(it.champion_key, pixmap)
-                    p.setOpacity(it.alpha)
                     p.setPen(pen)
                     p.setBrush(Qt.NoBrush)
-                    p.drawEllipse(QPointF(x, y), radius + 1, radius + 1)
+                    p.drawEllipse(QPointF(x, y), r + 1, r + 1)
                     p.drawPixmap(
-                        QRectF(x - radius, y - radius, 2 * radius, 2 * radius),
-                        draw,
-                        QRectF(draw.rect()),
+                        QRectF(x - r, y - r, 2 * r, 2 * r), pixmap, QRectF(pixmap.rect())
                     )
-                    p.setOpacity(1.0)
                 else:
-                    fill = QColor(colour if it.is_live else QColor(120, 120, 120))
-                    fill.setAlphaF(it.alpha)
-                    p.setBrush(fill)
+                    p.setBrush(colour)
                     p.setPen(pen)
-                    p.drawEllipse(QPointF(x, y), radius, radius)
-                if it.age_label != "0s":  # only a timer when stale; no champion name
-                    p.setPen(QColor(255, 255, 255, int(255 * it.alpha)))
-                    p.drawText(QPointF(x + radius + 5, y + 5), it.age_label)
+                    p.drawEllipse(QPointF(x, y), r, r)
+                if it.age_label != "0s":  # timer for missing champs, on a dark pill
+                    tw = fm.horizontalAdvance(it.age_label)
+                    th = fm.height()
+                    tx, ty = x + r + 4, y - th / 2
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(0, 0, 0, 170))
+                    p.drawRoundedRect(QRectF(tx - 3, ty, tw + 6, th), 4, 4)
+                    p.setPen(QColor(255, 255, 255))
+                    p.drawText(QPointF(tx, ty + fm.ascent()), it.age_label)
         p.end()

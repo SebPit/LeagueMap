@@ -43,7 +43,7 @@ def test_build_render_items_filters_to_tracked_and_projects_to_map_pixels():
     assert items["Ahri"].is_live and items["Ahri"].alpha == 1.0
     assert items["Zed"].map_px == pytest.approx((0.0, 0.0), abs=0.5)
     assert items["Zed"].age_label == "30s"
-    assert items["Zed"].alpha < 1.0  # faded with age
+    assert items["Zed"].alpha == 1.0  # stays fully visible (last-seen is key info)
 
 
 def test_square_viewport_letterboxes_to_centered_square():
