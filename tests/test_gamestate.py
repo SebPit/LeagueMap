@@ -40,3 +40,22 @@ def test_parse_roster_splits_allies_and_enemies_by_active_team():
     roster = parse_roster(load("game_10players.json"))
     assert {p.champion_key for p in roster.allies()} == {"Garen", "Khazix", "MonkeyKing", "Lux", "Thresh"}
     assert {p.champion_key for p in roster.enemies()} == {"Darius", "LeeSin", "Ahri", "Ezreal", "Nautilus"}
+
+
+def test_fetch_allgamedata_calls_endpoint_and_returns_json():
+    import httpx
+
+    from leaguemap.gamestate import fetch_allgamedata
+
+    sample = load("game_10players.json")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        return httpx.Response(200, json=sample)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), base_url="https://127.0.0.1:2999")
+    data = fetch_allgamedata(client)
+
+    assert seen["path"] == "/liveclientdata/allgamedata"
+    assert data["gameData"]["gameTime"] == pytest.approx(754.3)

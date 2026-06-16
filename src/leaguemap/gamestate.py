@@ -75,3 +75,23 @@ def parse_roster(allgamedata: dict) -> Roster:
         players.append(entry)
 
     return Roster(players=tuple(players), active_team=active_team)
+
+
+def make_client(base_url: str = "https://127.0.0.1:2999", timeout: float = 2.0):
+    """An httpx client for the local Live Client Data API (self-signed cert)."""
+    import httpx
+
+    return httpx.Client(base_url=base_url, verify=False, timeout=timeout)
+
+
+def fetch_allgamedata(client) -> dict:
+    """GET /liveclientdata/allgamedata (clock + roster + events) as a dict."""
+    resp = client.get("/liveclientdata/allgamedata")
+    resp.raise_for_status()
+    return resp.json()
+
+
+def read_game(client) -> tuple[float, Roster]:
+    """Convenience: fetch and parse the clock + roster in one call."""
+    data = fetch_allgamedata(client)
+    return parse_game_time(data), parse_roster(data)
