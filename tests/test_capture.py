@@ -27,3 +27,13 @@ def test_image_source_loops_when_requested():
     src = ImageCaptureSource([a], loop=True)
     assert src.grab() is not None
     assert src.grab() is not None  # never exhausts while looping
+
+
+def test_snapshot_capture_saves_first_frame_only(tmp_path):
+    from leaguemap.capture import SnapshotCapture
+
+    out = tmp_path / "snap.png"
+    src = SnapshotCapture(ImageCaptureSource([np.zeros((8, 8, 3), np.uint8)] * 2), out)
+    src.grab()
+    src.grab()
+    assert out.exists()

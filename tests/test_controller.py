@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from leaguemap.calibration import MinimapGeometry
 from leaguemap.capture import ImageCaptureSource
@@ -88,6 +89,32 @@ def test_set_geometry_forces_engine_rebuild():
     c.set_geometry(MinimapGeometry(CORNERS))  # recalibrated
     c.tick()
     assert len(roster_calls) == 2  # engine rebuilt with the new geometry
+
+
+def test_controller_recovers_if_engine_build_fails_once():
+    """A one-off capture/engine build failure must not corrupt state into a
+    permanent 'NoneType has no attribute step' crash — it should retry."""
+    roster = load_roster()
+    calls = {"n": 0}
+
+    def flaky_capture(_geom):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("BetterCam init failed")
+        return ImageCaptureSource([FRAME, FRAME])
+
+    ws_calls = []
+    c = Controller(
+        detector=StubDetector(),
+        geometry=MinimapGeometry(CORNERS),
+        gamestate_reader=lambda: (300.0, roster),
+        capture_factory=flaky_capture,
+        on_world_state=lambda ws, *a: ws_calls.append(ws),
+    )
+    with pytest.raises(RuntimeError):
+        c.tick()  # first build fails
+    c.tick()      # must rebuild, not call step() on a None engine
+    assert len(ws_calls) == 1
 
 
 def test_controller_does_not_rebuild_engine_for_same_game():

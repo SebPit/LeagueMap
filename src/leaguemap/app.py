@@ -100,12 +100,18 @@ class LeagueMapApp:
     def _on_roster(self, roster) -> None:
         self.control_panel.set_roster(roster)
 
+    def _set_status(self, text: str) -> None:
+        if text != getattr(self, "_status_text", None):
+            self._status_text = text
+            self.log.info("status: %s", text)
+        self.control_panel.set_status(text)
+
     def _on_world_state(self, ws, tracked, _max_age) -> None:
         self._last_ws_at = time.monotonic()
         chosen = self.control_panel.selected_champions() or tracked
         self.map_window.set_state(ws, chosen, self.control_panel.max_age())
-        self.control_panel.set_status(f"In game — tracking {len(chosen)} champ(s)")
         live = sum(1 for s in ws.sightings.values() if s.is_live)
+        self._set_status(f"In game — tracking {len(chosen)} champ(s) ({live} on map)")
         self.log.debug(
             "tick t=%.0fs sightings=%d live=%d tracked=%d", ws.game_time, len(ws.sightings), live, len(chosen)
         )
@@ -113,12 +119,13 @@ class LeagueMapApp:
     def _update_status(self) -> None:
         if time.monotonic() - self._last_ws_at < 2.0:
             return  # actively tracking; perception loop owns the status
-        if not self._league_running():
-            self.control_panel.set_status("League not running")
+        running = self._league_running()
+        if not running:
+            self._set_status("League not running")
         elif self.controller.geometry is None:
-            self.control_panel.set_status("League running — click Calibrate")
+            self._set_status("League running — click Calibrate")
         else:
-            self.control_panel.set_status("Ready — waiting for a game…")
+            self._set_status("Ready — waiting for a game…")
 
     # --- actions ---------------------------------------------------------
     def _safe_tick(self) -> None:
@@ -143,8 +150,8 @@ class LeagueMapApp:
             self.calibration_path.parent.mkdir(parents=True, exist_ok=True)
             geom.save(self.calibration_path)
             self.controller.set_geometry(geom)
-            self.control_panel.set_status("Calibrated ✓ — waiting for a game…")
-            self.log.info("calibrated corners=%s -> %s", points, self.calibration_path)
+            self._set_status("Calibrated ✓ — waiting for a game…")
+            self.log.info("calibrated corners=%s rect=%s -> %s", points, geom.capture_rect(), self.calibration_path)
 
         self._overlay.corners_captured.connect(on_corners)
         self._overlay.show()
@@ -171,23 +178,60 @@ def build_live_app(
     background_path: str | None = None,
     debug: bool = False,
 ) -> LeagueMapApp:
-    from .capture import BetterCamCaptureSource
+    from .capture import BetterCamCaptureSource, MSSCaptureSource, SnapshotCapture
     from .detector import Detector
     from .gamestate import make_client, read_game
 
+    log = get_logger("live")
     calibration_path = Path(calibration_path)
     geometry = MinimapGeometry.load(calibration_path) if calibration_path.exists() else None
+    log.info(
+        "live app: model=%s calibrated=%s rect=%s",
+        model_path,
+        geometry is not None,
+        geometry.capture_rect() if geometry else None,
+    )
     detector = Detector(model_path)
     client = make_client()
+    conn = {"in": False, "warned": False}
 
     def reader():
         try:
-            return read_game(client)
-        except Exception:
-            return None  # game not running / API unavailable
+            game_time, roster = read_game(client)
+            conn["warned"] = False
+            if not conn["in"]:
+                conn["in"] = True
+                log.info(
+                    "CONNECTED to game: t=%.0fs players=%d active_team=%s enemies=%s",
+                    game_time, len(roster.players), roster.active_team,
+                    [p.champion_key for p in roster.enemies()],
+                )
+            else:
+                log.debug("2999 t=%.0fs players=%d", game_time, len(roster.players))
+            return game_time, roster
+        except Exception as exc:
+            if conn["in"]:
+                conn["in"] = False
+                log.info("game ended / 2999 lost: %s", str(exc)[:80])
+            elif not conn["warned"]:
+                conn["warned"] = True
+                log.info("2999 not reachable yet (in lobby, or not in a game): %s", str(exc)[:120])
+            else:
+                log.debug("2999 unavailable: %s", str(exc)[:80])
+            return None
 
     def capture_factory(geom):
-        return BetterCamCaptureSource(geom.capture_rect())
+        rect = geom.capture_rect()
+        try:
+            src = BetterCamCaptureSource(rect)
+            log.info("capture: BetterCam OK for rect=%s", rect)
+        except Exception as exc:
+            log.warning("capture: BetterCam failed (%s) -> falling back to mss", exc)
+            src = MSSCaptureSource(rect)
+            log.info("capture: mss OK for rect=%s", rect)
+        if debug:
+            src = SnapshotCapture(src, Path("data/snapshots/first_frame.png"), logger=log)
+        return src
 
     return LeagueMapApp(
         detector=detector,

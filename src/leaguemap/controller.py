@@ -46,12 +46,14 @@ class Controller:
 
         game_time, roster = data
         keys = tuple(p.champion_key for p in roster.players)
-        if keys != self._roster_keys:  # new game -> (re)build
-            self._roster_keys = keys
+        if keys != self._roster_keys or self._engine is None:  # new game / not yet built
+            # Build the engine BEFORE committing state, so a failed build (e.g.
+            # capture init) doesn't leave _roster_keys set with a None engine.
             capture = self.capture_factory(self.geometry)
             self._engine = PerceptionEngine(
                 capture, self.detector, self.geometry, team_of=roster.team_labels()
             )
+            self._roster_keys = keys
             self.tracked_keys = {p.champion_key for p in roster.enemies()}
             self.on_roster(roster)
 

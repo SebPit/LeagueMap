@@ -36,6 +36,34 @@ class ImageCaptureSource:
         return frame
 
 
+class SnapshotCapture:
+    """Wraps a CaptureSource and saves the first non-None frame to disk (debug aid)."""
+
+    def __init__(self, inner, save_path, logger=None) -> None:
+        from pathlib import Path
+
+        self.inner = inner
+        self.save_path = Path(save_path)
+        self.logger = logger
+        self._saved = False
+
+    def grab(self) -> Optional[np.ndarray]:
+        frame = self.inner.grab()
+        if frame is not None and not self._saved:
+            self._saved = True
+            try:
+                import cv2
+
+                self.save_path.parent.mkdir(parents=True, exist_ok=True)
+                cv2.imwrite(str(self.save_path), frame)
+                if self.logger:
+                    self.logger.info("saved capture snapshot %s shape=%s", self.save_path, frame.shape)
+            except Exception as exc:  # pragma: no cover - disk/encoding edge
+                if self.logger:
+                    self.logger.warning("snapshot save failed: %s", exc)
+        return frame
+
+
 class MSSCaptureSource:
     """Grab a screen rect via python-mss (cross-platform dev/runtime)."""
 
