@@ -32,11 +32,15 @@ class CalibrationOverlay(QWidget):
         self.showFullScreen()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
-        gp = event.globalPosition().toPoint()
-        self._points.append((gp.x(), gp.y()))
+        gp = event.globalPosition()  # logical (device-independent) coords
+        self._points.append((gp.x(), gp.y()))  # kept logical for drawing
         self.update()
         if len(self._points) == 4:
-            self.corners_captured.emit(list(self._points))
+            # Convert to PHYSICAL pixels so they match mss screen capture under
+            # Windows display scaling (e.g. 125% -> devicePixelRatio 1.25).
+            dpr = self.devicePixelRatioF()
+            physical = [(round(x * dpr), round(y * dpr)) for x, y in self._points]
+            self.corners_captured.emit(physical)
             self.close()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
@@ -52,7 +56,7 @@ class CalibrationOverlay(QWidget):
             p.drawText(40, 50, f"Click the minimap {_ORDER[idx]} corner ({idx + 1}/4).  Esc to cancel.")
         p.setPen(QPen(QColor(0, 255, 120), 2))
         for x, y in self._points:
-            local = self.mapFromGlobal(QPoint(x, y))
+            local = self.mapFromGlobal(QPoint(int(x), int(y)))
             p.drawLine(local.x() - 10, local.y(), local.x() + 10, local.y())
             p.drawLine(local.x(), local.y() - 10, local.x(), local.y() + 10)
         p.end()
