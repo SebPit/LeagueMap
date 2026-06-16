@@ -1,0 +1,51 @@
+# Running LeagueMap on Windows
+
+This folder (`C:\LeagueMap`) is a ready-to-run bundle: the code, the
+pretrained model weights, and a sample frame for the dev UI.
+
+## Prerequisite
+- **Windows Python 3.11–3.13** installed (from python.org or the Microsoft Store).
+  Check with `py -3 --version`. If `py` isn't found, install Python and re-open the terminal.
+
+## 1. One-time setup
+Double-click **`setup_windows.bat`** (or run it in a terminal opened in this folder).
+It creates `.venv-win`, installs CUDA-12.8 PyTorch (for your RTX 5070 Ti), the rest
+of the deps, and the package. Takes a few minutes (torch is a big download).
+
+It ends by printing `torch ... cuda True` — if `cuda` is `True`, the GPU is good.
+
+## 2. See the UI (no League needed)
+```
+.venv-win\Scripts\python -m leaguemap --dev
+```
+This opens the **control panel** (10 champion toggles, enemies checked) and the
+**observer map** (resizable — drag it to your second screen). It runs the real
+detector on a sample minimap, so you'll see champions plotted with "last seen"
+timers. This confirms the whole UI works before going live.
+
+## 3. Go live (in an actual game)
+Run League in **borderless** mode. Then, **once**, in a custom game with the minimap visible:
+```
+.venv-win\Scripts\python -m leaguemap --calibrate
+```
+A dimmed fullscreen overlay appears — **click the minimap's 4 corners in order:
+top-left, top-right, bottom-right, bottom-left**. It saves to
+`data\calibration\minimap.json`. Recalibrate only if you change the Minimap-Scale slider.
+
+Then start tracking:
+```
+.venv-win\Scripts\python -m leaguemap
+```
+The control panel shows this game's 10 champions; the map shows the tracked ones'
+last-known positions. Adjust who-to-show and the hide-after-N-seconds slider live.
+
+Tip: `--model data\models\boboyes\yolo11s-minimap.pt` uses the slightly more
+accurate (still fast) model.
+
+## If something breaks
+Tell me the exact command + the full error text and I'll fix it. Likely spots:
+- **`py` not found** → install Windows Python, reopen terminal.
+- **`cuda False`** → the cu128 torch didn't take; we'll reinstall it.
+- **BetterCam capture error** → we can switch the live capture to the `mss` fallback.
+- **Live mode says calibration missing** → run `--calibrate` first (step 3).
+- **2999 connection refused** → only works while you're *in* a live game (loading screen onward).
