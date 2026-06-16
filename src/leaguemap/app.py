@@ -19,8 +19,11 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QApplication
 
 from . import window_locator
+from .app_config import load_config, save_config
 from .calibration import MinimapGeometry
 from .control_panel import ControlPanel
 from .controller import Controller
@@ -32,6 +35,7 @@ from .map_window import MapWindow
 
 DEFAULT_CALIBRATION = Path("data/calibration/minimap.json")
 LOG_FILE = Path("data/leaguemap.log")
+CONFIG_FILE = Path("data/config.json")
 
 
 def make_icon_provider(icons: ChampionIcons):
@@ -88,6 +92,11 @@ class LeagueMapApp:
         )
         self.log = get_logger("app")
         self.log.info("LeagueMap started (debug=%s, calibrated=%s)", debug, geometry is not None)
+
+        self._cfg = load_config(CONFIG_FILE)
+        self.control_panel.set_max_age(self._cfg["max_age"])
+        self.control_panel.set_update_hz(self._cfg["update_hz"])
+        QApplication.instance().aboutToQuit.connect(self._save_config)
 
         self.control_panel.start_clicked.connect(self.start)
         self.control_panel.stop_clicked.connect(self.stop)
@@ -169,9 +178,41 @@ class LeagueMapApp:
         self._perception.stop()
         self.log.info("perception loop stopped")
 
+    def _place_windows(self) -> None:
+        """Restore saved window geometry, else default to the SECOND monitor
+        (the one League isn't on)."""
+        screens = QGuiApplication.screens()
+        primary = QGuiApplication.primaryScreen()
+        secondary = next((s for s in screens if s != primary), primary)
+        area = secondary.availableGeometry()
+
+        if self._cfg.get("panel_geom"):
+            self.control_panel.setGeometry(*self._cfg["panel_geom"])
+        else:
+            self.control_panel.setGeometry(area.left() + 20, area.top() + 20, 320, 640)
+        if self._cfg.get("map_geom"):
+            self.map_window.setGeometry(*self._cfg["map_geom"])
+        else:
+            self.map_window.setGeometry(area.left() + 360, area.top() + 20, 640, 640)
+
+    def _save_config(self) -> None:
+        pg = self.control_panel.geometry()
+        mg = self.map_window.geometry()
+        save_config(
+            CONFIG_FILE,
+            {
+                "max_age": int(self.control_panel.max_age()),
+                "update_hz": self.control_panel.update_hz(),
+                "panel_geom": [pg.x(), pg.y(), pg.width(), pg.height()],
+                "map_geom": [mg.x(), mg.y(), mg.width(), mg.height()],
+            },
+        )
+        self.log.info("config saved")
+
     def show(self) -> None:
         self.control_panel.show()
         self.map_window.show()
+        self._place_windows()
         self._status.start(1500)
         self.start()  # auto-run; no-ops until calibrated + in game
 

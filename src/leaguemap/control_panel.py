@@ -112,3 +112,6 @@ class ControlPanel(QWidget):
 
     def update_hz(self) -> int:
         return int(self.hz.value())
+
+    def set_update_hz(self, value: int) -> None:
+        self.hz.setValue(int(value))
