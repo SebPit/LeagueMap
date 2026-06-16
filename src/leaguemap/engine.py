@@ -28,7 +28,7 @@ class PerceptionEngine:
         self.team_of = dict(team_of or {})
         self.state = state_manager or StateManager()
 
-    def step(self, game_time: float, roster_keys) -> WorldState | None:
+    def step(self, game_time: float, roster_keys, dead_keys=()) -> WorldState | None:
         frame = self.capture.grab()
         if frame is None:
             return None
@@ -47,4 +47,4 @@ class PerceptionEngine:
             )
             for r in raw
         ]
-        return self.state.update(detections, game_time)
+        return self.state.update(detections, game_time, dead_keys=dead_keys)

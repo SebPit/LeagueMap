@@ -34,6 +34,8 @@ class PlayerEntry:
     team: str               # "ORDER" | "CHAOS"
     summoner_name: str
     is_active: bool = False  # the local player
+    is_dead: bool = False
+    respawn_timer: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,8 @@ def parse_roster(allgamedata: dict) -> Roster:
             team=p.get("team", ""),
             summoner_name=name,
             is_active=is_active,
+            is_dead=bool(p.get("isDead", False)),
+            respawn_timer=float(p.get("respawnTimer", 0.0) or 0.0),
         )
         if is_active:
             active_team = entry.team

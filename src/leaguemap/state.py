@@ -56,9 +56,12 @@ class StateManager:
     def __init__(self) -> None:
         self._last: dict[str, Sighting] = {}
 
-    def update(self, detections, game_time: float) -> WorldState:
+    def update(self, detections, game_time: float, dead_keys=()) -> WorldState:
+        dead = set(dead_keys)
         seen: set[str] = set()
         for d in detections:
+            if d.champion_key in dead:
+                continue  # ignore detections of champions the API says are dead
             seen.add(d.champion_key)
             self._last[d.champion_key] = Sighting(
                 champion_key=d.champion_key,
@@ -70,8 +73,11 @@ class StateManager:
                 age_seconds=0.0,
                 is_live=True,
             )
-        for key, s in self._last.items():
-            if key not in seen:
+        for key in list(self._last):
+            if key in dead:
+                del self._last[key]  # dead -> forget last-known position
+            elif key not in seen:
+                s = self._last[key]
                 self._last[key] = replace(
                     s, age_seconds=game_time - s.last_seen_gametime, is_live=False
                 )

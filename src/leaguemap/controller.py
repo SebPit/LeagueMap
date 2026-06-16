@@ -78,6 +78,7 @@ class Controller:
         if self.capture_gate is not None and not self.capture_gate():
             return  # roster updated, but don't capture (e.g. League not in front)
 
-        ws = self._engine.step(game_time, roster_keys=set(self._roster_keys))
+        dead_keys = {p.champion_key for p in roster.players if p.is_dead}
+        ws = self._engine.step(game_time, roster_keys=set(self._roster_keys), dead_keys=dead_keys)
         if ws is not None:
             self.on_world_state(ws, self.tracked_keys, self.max_age)

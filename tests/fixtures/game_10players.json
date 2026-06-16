@@ -12,7 +12,7 @@
     { "championName": "Wukong",   "rawChampionName": "game_character_displayname_MonkeyKing",  "team": "ORDER", "summonerName": "AllyMid" },
     { "championName": "Lux",      "rawChampionName": "game_character_displayname_Lux",         "team": "ORDER", "summonerName": "AllyBot" },
     { "championName": "Thresh",   "rawChampionName": "game_character_displayname_Thresh",      "team": "ORDER", "summonerName": "AllySupp" },
-    { "championName": "Darius",   "rawChampionName": "game_character_displayname_Darius",      "team": "CHAOS", "summonerName": "EnemyTop" },
+    { "championName": "Darius",   "rawChampionName": "game_character_displayname_Darius",      "team": "CHAOS", "summonerName": "EnemyTop", "isDead": true, "respawnTimer": 15.0 },
     { "championName": "Lee Sin",  "rawChampionName": "game_character_displayname_LeeSin",      "team": "CHAOS", "summonerName": "EnemyJungle" },
     { "championName": "Ahri",     "rawChampionName": "game_character_displayname_Ahri",        "team": "CHAOS", "summonerName": "EnemyMid" },
     { "championName": "Ezreal",   "rawChampionName": "game_character_displayname_Ezreal",      "team": "CHAOS", "summonerName": "EnemyBot" },

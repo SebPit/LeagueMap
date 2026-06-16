@@ -42,6 +42,14 @@ def test_parse_roster_splits_allies_and_enemies_by_active_team():
     assert {p.champion_key for p in roster.enemies()} == {"Darius", "LeeSin", "Ahri", "Ezreal", "Nautilus"}
 
 
+def test_parse_roster_reads_is_dead():
+    roster = parse_roster(load("game_10players.json"))
+    by_key = {p.champion_key: p for p in roster.players}
+    assert by_key["Darius"].is_dead is True
+    assert by_key["Darius"].respawn_timer == pytest.approx(15.0)
+    assert by_key["Ahri"].is_dead is False
+
+
 def test_team_labels_marks_allies_and_enemies():
     roster = parse_roster(load("game_10players.json"))
     labels = roster.team_labels()

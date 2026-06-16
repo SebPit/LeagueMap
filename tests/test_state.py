@@ -47,6 +47,16 @@ def test_redetection_refreshes_position_and_resets_age():
     assert s.last_seen_gametime == 120.0
 
 
+def test_dead_champion_is_removed_and_forgotten():
+    sm = StateManager()
+    sm.update([det("Ahri", xy=(500.0, 600.0))], game_time=100.0)
+    ws = sm.update([], game_time=110.0, dead_keys={"Ahri"})
+    assert "Ahri" not in ws.sightings  # dead -> removed from the map
+    # forgotten: doesn't linger as last-known once dead, even when no longer flagged
+    ws2 = sm.update([], game_time=115.0)
+    assert "Ahri" not in ws2.sightings
+
+
 def test_tracked_filters_to_selected_champions():
     sm = StateManager()
     ws = sm.update([det("Ahri"), det("Darius"), det("Lux")], game_time=50.0)
