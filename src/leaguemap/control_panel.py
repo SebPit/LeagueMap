@@ -97,6 +97,11 @@ class ControlPanel(QWidget):
             self._checks[p.champion_key] = cb
             self.champ_layout.addWidget(cb)
 
+    def clear_roster(self) -> None:
+        for cb in self._checks.values():
+            cb.setParent(None)
+        self._checks.clear()
+
     def set_champion_checked(self, key: str, checked: bool) -> None:
         if key in self._checks:
             self._checks[key].setChecked(checked)

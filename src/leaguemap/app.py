@@ -81,6 +81,7 @@ class LeagueMapApp:
             on_world_state=self._on_world_state,
             on_roster=self._on_roster,
             capture_gate=capture_gate,
+            on_game_ended=self._on_game_ended,
         )
         self._league_running = league_running or window_locator.league_running
         self._capture_gate = capture_gate
@@ -111,6 +112,15 @@ class LeagueMapApp:
     # --- loop callbacks --------------------------------------------------
     def _on_roster(self, roster) -> None:
         self.control_panel.set_roster(roster)
+        self.log.info("game roster loaded: %s", [p.champion_key for p in roster.players])
+
+    def _on_game_ended(self) -> None:
+        """Game ended/left — reset to a clean waiting state, ready for the next game."""
+        self.map_window.clear()
+        self.control_panel.clear_roster()
+        self._last_ws_at = 0.0
+        self._set_status("Waiting for a game…")
+        self.log.info("game ended — reset to waiting state")
 
     def _set_status(self, text: str) -> None:
         if text != getattr(self, "_status_text", None):

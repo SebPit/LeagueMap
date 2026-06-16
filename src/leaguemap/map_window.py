@@ -37,6 +37,10 @@ class MapWindow(QWidget):
         self._max_age = max_age
         self.update()
 
+    def clear(self) -> None:
+        self._ws = None
+        self.update()
+
     def _mapper(self, ox: int, oy: int, side: int) -> CoordMapper:
         return CoordMapper.from_corners(
             [(ox, oy), (ox + side, oy), (ox + side, oy + side), (ox, oy + side)]

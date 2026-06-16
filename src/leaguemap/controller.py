@@ -20,6 +20,8 @@ class Controller:
         on_world_state,
         on_roster=None,
         capture_gate=None,
+        on_game_ended=None,
+        game_end_ticks: int = 8,
     ) -> None:
         self.detector = detector
         self.geometry = geometry
@@ -28,11 +30,15 @@ class Controller:
         self.on_world_state = on_world_state         # (WorldState, tracked_keys, max_age) -> None
         self.on_roster = on_roster or (lambda r: None)
         self.capture_gate = capture_gate             # () -> bool; skip capture when False
+        self.on_game_ended = on_game_ended or (lambda: None)
+        self.game_end_ticks = game_end_ticks         # consecutive no-game ticks before reset
 
         self._engine: PerceptionEngine | None = None
         self._roster_keys: tuple[str, ...] | None = None
         self.tracked_keys: set[str] = set()
         self.max_age = 60.0
+        self._in_game = False
+        self._missing_ticks = 0
 
     def set_geometry(self, geometry) -> None:
         """Apply a (re)calibration; the engine rebuilds on the next tick."""
@@ -44,8 +50,18 @@ class Controller:
             return  # not calibrated yet
         data = self.read_game()
         if data is None:
-            return  # no live game
+            # Debounce: only declare the game over after several no-game ticks,
+            # so a transient 2999 blip doesn't wipe the roster/selection.
+            self._missing_ticks += 1
+            if self._in_game and self._missing_ticks >= self.game_end_ticks:
+                self._in_game = False
+                self._engine = None
+                self._roster_keys = None  # force a fresh rebuild + roster refresh next game
+                self.on_game_ended()
+            return
 
+        self._missing_ticks = 0
+        self._in_game = True
         game_time, roster = data
         keys = tuple(p.champion_key for p in roster.players)
         if keys != self._roster_keys or self._engine is None:  # new game / not yet built

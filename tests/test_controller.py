@@ -91,6 +91,54 @@ def test_set_geometry_forces_engine_rebuild():
     assert len(roster_calls) == 2  # engine rebuilt with the new geometry
 
 
+def test_controller_fires_game_ended_once_after_game_disappears():
+    roster = load_roster()
+    seq = [(300.0, roster), (300.0, roster)] + [None] * 20  # in game, then gone
+    it = iter(seq)
+    ended = []
+    c = Controller(
+        detector=StubDetector(),
+        geometry=MinimapGeometry(CORNERS),
+        gamestate_reader=lambda: next(it, None),
+        capture_factory=lambda g: ImageCaptureSource([FRAME] * 30),
+        on_world_state=lambda *a: None,
+        on_game_ended=lambda: ended.append(True),
+        game_end_ticks=5,
+    )
+    for _ in range(len(seq)):
+        c.tick()
+    assert len(ended) == 1  # fired exactly once, after the debounce
+
+
+def _roster(keys):
+    from leaguemap.gamestate import PlayerEntry, Roster
+
+    players = [PlayerEntry(k, k, "CHAOS", f"E{i}") for i, k in enumerate(keys[:5])]
+    players += [PlayerEntry(k, k, "ORDER", f"A{i}", is_active=(i == 0)) for i, k in enumerate(keys[5:])]
+    return Roster(players=tuple(players), active_team="ORDER")
+
+
+def test_controller_refreshes_roster_on_new_game_after_end():
+    a = _roster(["Ahri", "Zed", "Lux", "Jinx", "Thresh", "Garen", "Darius", "Ezreal", "Leona", "Yasuo"])
+    b = _roster(["Veigar", "Diana", "Sivir", "Volibear", "Taric", "Gwen", "Corki", "Ekko", "Ashe", "Gragas"])
+    seq = [(100.0, a), (100.0, a)] + [None] * 6 + [(50.0, b), (50.0, b)]  # game A -> ended -> game B
+    it = iter(seq)
+    seen = []
+    c = Controller(
+        detector=StubDetector(),
+        geometry=MinimapGeometry(CORNERS),
+        gamestate_reader=lambda: next(it, None),
+        capture_factory=lambda g: ImageCaptureSource([FRAME] * 40),
+        on_world_state=lambda *a: None,
+        on_roster=lambda r: seen.append(tuple(p.champion_key for p in r.players)),
+        game_end_ticks=5,
+    )
+    for _ in range(len(seq)):
+        c.tick()
+    assert len(seen) == 2          # roster loaded for each game
+    assert seen[0] != seen[1]      # the second game refreshed to the new roster
+
+
 def test_controller_skips_capture_when_gate_blocks_but_keeps_roster():
     roster = load_roster()
     ws_calls, roster_calls = [], []
