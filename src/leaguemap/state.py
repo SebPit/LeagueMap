@@ -35,6 +35,11 @@ class Sighting:
     last_seen_gametime: float
     age_seconds: float
     is_live: bool
+    # The position at the *previous* sighting, or None if this is the first one
+    # we've ever had for this champion. With world_xy this gives the heading the
+    # champion was last travelling — the view draws an arrow from it. Frozen
+    # (alongside world_xy) once the champion goes missing.
+    prev_world_xy: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,7 @@ class StateManager:
             if uk in dead:
                 continue  # ignore detections of players the API says are dead
             seen.add(uk)
+            prev = self._last.get(uk)  # last-known position becomes the heading's tail
             self._last[uk] = Sighting(
                 champion_key=d.champion_key,
                 team=d.team,
@@ -75,6 +81,7 @@ class StateManager:
                 last_seen_gametime=game_time,
                 age_seconds=0.0,
                 is_live=True,
+                prev_world_xy=prev.world_xy if prev is not None else None,
             )
         for key in list(self._last):
             if key in dead:

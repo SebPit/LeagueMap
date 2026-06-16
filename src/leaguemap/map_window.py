@@ -9,11 +9,11 @@ dragging to a second monitor) just works.
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from .geometry import CoordMapper
-from .view import build_render_items, square_viewport
+from .view import arrow_polygon, build_render_items, square_viewport
 
 _ALLY = QColor(70, 150, 255)
 _ENEMY = QColor(235, 70, 70)
@@ -97,4 +97,17 @@ class MapWindow(QWidget):
                     p.drawRoundedRect(QRectF(tx - 3, ty, tw + 6, th), 4, 4)
                     p.setPen(QColor(255, 255, 255))
                     p.drawText(QPointF(tx, ty + fm.ascent()), it.age_label)
+                # The "where were they heading" arrow for missing champs, drawn
+                # last so it stays visible where it meets the timer pill.
+                if it.dir_px is not None:
+                    self._draw_direction_arrow(p, x, y, it.dir_px, r, colour)
         p.end()
+
+    def _draw_direction_arrow(self, p, x, y, dir_px, r, colour) -> None:
+        """A small filled arrowhead just outside the ring, pointing the way a
+        missing champion was last travelling (geometry from view.arrow_polygon)."""
+        pts = arrow_polygon(x, y, dir_px[0], dir_px[1], r)
+        poly = QPolygonF([QPointF(px, py) for px, py in pts])
+        p.setPen(QPen(QColor(0, 0, 0, 180), 1))  # thin dark edge -> visible on any map
+        p.setBrush(colour)
+        p.drawPolygon(poly)

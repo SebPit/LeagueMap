@@ -74,3 +74,52 @@ def test_active_within_excludes_expired_sightings():
     ws = sm.update([], game_time=140.0)  # age 40s
     assert "ENEMY:Ahri" not in ws.active_within(30.0)
     assert "ENEMY:Ahri" in ws.active_within(60.0)
+
+
+# --- last-known direction: a player's previous position, for the "where were
+# they heading" arrow drawn on missing champions ------------------------------
+
+
+def test_first_sighting_has_no_previous_position():
+    sm = StateManager()
+    ws = sm.update([det("Ahri", xy=(500.0, 600.0))], game_time=100.0)
+    # Only one frame seen -> no prior position -> caller must draw no arrow.
+    assert ws.sightings["ENEMY:Ahri"].prev_world_xy is None
+
+
+def test_second_sighting_records_the_prior_position():
+    sm = StateManager()
+    sm.update([det("Ahri", xy=(500.0, 600.0))], game_time=100.0)
+    ws = sm.update([det("Ahri", xy=(800.0, 900.0))], game_time=101.0)
+    s = ws.sightings["ENEMY:Ahri"]
+    assert s.world_xy == (800.0, 900.0)
+    assert s.prev_world_xy == (500.0, 600.0)  # where it was the frame before
+
+
+def test_missing_player_freezes_its_last_heading():
+    sm = StateManager()
+    sm.update([det("Ahri", xy=(500.0, 600.0))], game_time=100.0)
+    sm.update([det("Ahri", xy=(800.0, 900.0))], game_time=101.0)
+    ws = sm.update([], game_time=110.0)  # Ahri vanishes
+    s = ws.sightings["ENEMY:Ahri"]
+    assert s.is_live is False
+    assert s.world_xy == (800.0, 900.0)        # last-known position, frozen
+    assert s.prev_world_xy == (500.0, 600.0)   # ...and the heading, frozen too
+
+
+def test_single_frame_player_when_missing_has_no_previous_position():
+    sm = StateManager()
+    sm.update([det("Ahri", xy=(500.0, 600.0))], game_time=100.0)
+    ws = sm.update([], game_time=110.0)  # vanishes after a single sighting
+    # Seen only once -> no direction can be inferred -> no arrow.
+    assert ws.sightings["ENEMY:Ahri"].prev_world_xy is None
+
+
+def test_redetection_after_a_gap_uses_the_last_known_as_previous():
+    sm = StateManager()
+    sm.update([det("Ahri", xy=(500.0, 600.0))], game_time=100.0)
+    sm.update([], game_time=105.0)  # missing for a while
+    sm.update([], game_time=110.0)
+    ws = sm.update([det("Ahri", xy=(800.0, 900.0))], game_time=115.0)
+    # The two most recent *known* positions define the heading.
+    assert ws.sightings["ENEMY:Ahri"].prev_world_xy == (500.0, 600.0)
