@@ -31,6 +31,9 @@ data/models/boboyes_latest/
 data/models/retrained/
 data/models/**/*.orig
 
+# Hugging Face download metadata created by the model updater (training pull)
+.cache/
+
 # OS cruft
 Thumbs.db
 .DS_Store
