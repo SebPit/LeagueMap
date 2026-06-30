@@ -1,0 +1,36 @@
+# Python bytecode / build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv-win/
+.venv/
+env/
+
+# User-specific runtime state (regenerated; calibration + window config are personal)
+data/config.json
+data/calibration/
+data/leaguemap.log
+data/training.log
+data/screen_full.png
+data/snapshots/
+
+# Stray Ultralytics auto-downloads in the repo root (AMP check pulls e.g. yolo*.pt);
+# the real detector weights under data/models/boboyes/ are still committed.
+/*.pt
+runs/
+datasets/
+
+# Regenerable caches and training outputs (the detector weights ARE committed below)
+data/icons/
+data/datasets/
+data/models/boboyes_latest/
+data/models/retrained/
+data/models/**/*.orig
+
+# OS cruft
+Thumbs.db
+.DS_Store

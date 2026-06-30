@@ -1,0 +1,428 @@
+"""Application assembly: control panel + map window + the live loop.
+
+Behaviour:
+- A slow status poll detects whether League is running and whether we're
+  calibrated, and updates the control-panel status.
+- The Calibrate button launches the 2-click (top-left + bottom-right) overlay,
+  saves, and applies the geometry live.
+- A ~10 Hz perception loop runs continuously; each tick reads the 2999 clock +
+  roster, captures the minimap, detects + maps, and updates the map window. It
+  no-ops cleanly until calibrated and in a game.
+
+`build_live_app` is the real Windows app; `build_dev_app` swaps in a recorded
+frame + fake game so the whole thing runs anywhere.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from pathlib import Path
+
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QApplication
+
+from . import window_locator
+from .worker import PerceptionWorker
+from .app_config import load_config, save_config
+from .calibration import MinimapGeometry
+from .control_panel import ControlPanel
+from .controller import Controller
+from .gamestate import PlayerEntry, Roster
+from .icons import ChampionIcons
+from .log_console import LogConsole
+from .logsetup import get_logger, setup_logging
+from .map_window import MapWindow
+
+DEFAULT_CALIBRATION = Path("data/calibration/minimap.json")
+LOG_FILE = Path("data/leaguemap.log")
+CONFIG_FILE = Path("data/config.json")
+
+
+def make_icon_provider(icons: ChampionIcons):
+    """GUI-safe champion_key -> QPixmap provider that NEVER blocks on network.
+
+    The provider only loads files already cached on disk; call
+    provider.prefetch(keys) from a background thread to warm the cache (download
+    + mask + Data-Dragon-id resolution all happen there, off the GUI thread).
+    """
+    from PySide6.QtGui import QPixmap
+
+    paths: dict[str, str | None] = {}
+    pixmaps: dict[str, QPixmap] = {}
+
+    def prefetch(keys):  # background thread
+        for k in keys:
+            if k not in paths:
+                try:
+                    paths[k] = str(icons.icon_path(k))
+                except Exception:
+                    paths[k] = None
+
+    def provider(key: str):  # GUI thread, no network
+        if key in pixmaps:
+            return pixmaps[key]
+        path = paths.get(key)
+        if path:
+            pixmaps[key] = QPixmap(path)
+            return pixmaps[key]
+        return QPixmap()  # not warmed yet -> blank this frame, retried next paint
+
+    provider.prefetch = prefetch
+    return provider
+
+
+class LeagueMapApp:
+    def __init__(
+        self,
+        *,
+        detector,
+        geometry,
+        gamestate_reader,
+        capture_factory,
+        league_running=None,
+        capture_gate=None,
+        icon_provider=None,
+        background_path: str | None = None,
+        calibration_path=DEFAULT_CALIBRATION,
+        debug: bool = False,
+    ) -> None:
+        self.calibration_path = Path(calibration_path)
+        self.control_panel = ControlPanel()
+        self.map_window = MapWindow(background_path, icon_provider=icon_provider)
+        self.controller = Controller(
+            detector,
+            geometry,
+            gamestate_reader,
+            capture_factory,
+            on_world_state=self._on_world_state,
+            on_roster=self._on_roster,
+            capture_gate=capture_gate,
+            on_game_ended=self._on_game_ended,
+        )
+        self._league_running = league_running or window_locator.league_running
+        self._capture_gate = capture_gate
+        self._last_ws_at = 0.0
+
+        # Snapshot the model's classes once now (before the loop runs) so the
+        # update check never touches the live model during inference.
+        self._update_checked = False
+        try:
+            self._model_classes = sorted(self.controller.detector.model.names.values())
+        except Exception:
+            self._model_classes = []
+
+        self.log_console = LogConsole(log_file=LOG_FILE)
+        setup_logging(
+            logging.DEBUG if debug else logging.INFO, LOG_FILE, self.log_console.append_line
+        )
+        self.log = get_logger("app")
+        self.log.info("LeagueMap started (debug=%s, calibrated=%s)", debug, geometry is not None)
+
+        self._cfg = load_config(CONFIG_FILE)
+        self.control_panel.set_max_age(self._cfg["max_age"])
+        self.control_panel.set_update_hz(self._cfg["update_hz"])
+        self.control_panel.populate_screens(QGuiApplication.screens())
+        self.control_panel.set_selected_screen_index(self._cfg.get("league_screen", 0))
+        self.control_panel.set_display_scale(self._cfg.get("display_scale", 0.0))
+        self.control_panel.set_heading_mode(self._cfg.get("heading_mode", "smoothed"))
+        self.map_window.set_heading_mode(self.control_panel.heading_mode())
+        QApplication.instance().aboutToQuit.connect(self._shutdown)
+
+        self.control_panel.start_clicked.connect(self.start)
+        self.control_panel.stop_clicked.connect(self.stop)
+        self.control_panel.calibrate_clicked.connect(self.calibrate)
+        self.control_panel.debug_clicked.connect(self._show_console)
+        self.control_panel.selection_changed.connect(self._on_selection_changed)
+        self.control_panel.heading_mode_changed.connect(self._on_heading_mode_changed)
+
+        self._icon_prefetch = getattr(icon_provider, "prefetch", None)
+        self._worker: PerceptionWorker | None = None
+
+    # --- loop callbacks --------------------------------------------------
+    def _on_roster(self, roster) -> None:
+        self.control_panel.set_roster(roster, self._cfg.get("tracked_roles"))
+        self.log.info("game roster loaded: %s", [p.champion_key for p in roster.players])
+        if self._icon_prefetch:  # warm icon cache off the GUI thread
+            keys = [p.champion_key for p in roster.players]
+            threading.Thread(target=self._icon_prefetch, args=(keys,), daemon=True).start()
+
+    def _on_selection_changed(self) -> None:
+        # Remember which *roles* are tracked so they carry to the next game.
+        if self.control_panel.has_roster():
+            self._cfg["tracked_roles"] = sorted(self.control_panel.tracked_roles())
+
+    def _on_heading_mode_changed(self) -> None:
+        # Re-render missing-champion arrows with the chosen method, immediately.
+        mode = self.control_panel.heading_mode()
+        self._cfg["heading_mode"] = mode
+        self.map_window.set_heading_mode(mode)
+
+    def _on_game_ended(self) -> None:
+        """Game ended/left — reset to a clean waiting state, ready for the next game."""
+        self.map_window.clear()
+        self.control_panel.clear_roster()
+        self._last_ws_at = 0.0
+        self._set_status("Waiting for a game…")
+        self.log.info("game ended — reset to waiting state")
+
+    def _set_status(self, text: str) -> None:
+        if text != getattr(self, "_status_text", None):
+            self._status_text = text
+            self.log.info("status: %s", text)
+        self.control_panel.set_status(text)
+
+    def _on_world_state(self, ws, tracked, _max_age) -> None:
+        self._last_ws_at = time.monotonic()
+        # Once a roster's checkboxes exist, honour the user's exact selection — even
+        # "none" (so they can hide everyone). Only fall back to the default tracked
+        # set before any roster has loaded (no checkboxes yet), so the map isn't empty
+        # while waiting for the first game state.
+        if self.control_panel.has_roster():
+            chosen = self.control_panel.selected_champions()
+        else:
+            chosen = tracked
+        self.map_window.set_state(ws, chosen, self.control_panel.max_age())
+        live = sum(1 for s in ws.sightings.values() if s.is_live)
+        self._set_status(f"In game — tracking {len(chosen)} champ(s) ({live} on map)")
+        self.log.debug(
+            "tick t=%.0fs sightings=%d live=%d tracked=%d", ws.game_time, len(ws.sightings), live, len(chosen)
+        )
+
+    # --- actions ---------------------------------------------------------
+    def _show_console(self) -> None:
+        self.log_console.show()
+        self.log_console.raise_()
+        self.log_console.activateWindow()
+
+    def calibrate(self) -> None:
+        from .calibrate import CalibrationOverlay
+
+        screens = QGuiApplication.screens()
+        idx = self.control_panel.selected_screen_index()
+        screen = screens[idx] if 0 <= idx < len(screens) else None
+        scale = self.control_panel.display_scale()
+        self.log.info("calibration overlay opened (screen=%d, scale=%s)", idx, scale or "auto")
+        self._overlay = CalibrationOverlay(target_screen=screen, scale_override=scale)
+
+        def on_corners(points):
+            geom = MinimapGeometry(corners_screen=points)
+            self.calibration_path.parent.mkdir(parents=True, exist_ok=True)
+            geom.save(self.calibration_path)
+            self.controller.set_geometry(geom)
+            self._set_status("Calibrated ✓ — waiting for a game…")
+            self.log.info("calibrated corners=%s rect=%s -> %s", points, geom.capture_rect(), self.calibration_path)
+
+        self._overlay.corners_captured.connect(on_corners)
+        self._overlay.show()
+
+    def start(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        self._worker = PerceptionWorker(
+            self.controller, self.control_panel.update_hz, self._league_running, self._capture_gate
+        )
+        self._worker.world_state.connect(self._on_world_state)
+        self._worker.roster_loaded.connect(self._on_roster)
+        self._worker.game_ended.connect(self._on_game_ended)
+        self._worker.status.connect(self._set_status)
+        self._worker.start()
+        self.log.info("perception worker started")
+
+    def stop(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.stop()
+            self._worker.wait(1000)
+            self.log.info("perception worker stopped")
+
+    def _shutdown(self) -> None:
+        self.stop()
+        self._save_config()
+
+    def _place_windows(self) -> None:
+        """Restore saved window geometry, else default to the SECOND monitor
+        (the one League isn't on)."""
+        screens = QGuiApplication.screens()
+        primary = QGuiApplication.primaryScreen()
+        secondary = next((s for s in screens if s != primary), primary)
+        area = secondary.availableGeometry()
+
+        if self._cfg.get("panel_geom"):
+            self.control_panel.setGeometry(*self._cfg["panel_geom"])
+        else:
+            self.control_panel.setGeometry(area.left() + 20, area.top() + 20, 320, 640)
+        if self._cfg.get("map_geom"):
+            self.map_window.setGeometry(*self._cfg["map_geom"])
+        else:
+            self.map_window.setGeometry(area.left() + 360, area.top() + 20, 640, 640)
+
+    def _save_config(self) -> None:
+        pg = self.control_panel.geometry()
+        mg = self.map_window.geometry()
+        save_config(
+            CONFIG_FILE,
+            {
+                "max_age": int(self.control_panel.max_age()),
+                "update_hz": self.control_panel.update_hz(),
+                "panel_geom": [pg.x(), pg.y(), pg.width(), pg.height()],
+                "map_geom": [mg.x(), mg.y(), mg.width(), mg.height()],
+                "tracked_roles": self._cfg.get("tracked_roles", []),
+                "league_screen": self.control_panel.selected_screen_index(),
+                "display_scale": self.control_panel.display_scale(),
+                "heading_mode": self.control_panel.heading_mode(),
+            },
+        )
+        self.log.info("config saved")
+
+    def _check_model_updates(self) -> None:
+        """Background, runs ONCE: note if the model lacks new champions, then stop."""
+        if self._update_checked:
+            return
+        self._update_checked = True
+        if not self._model_classes:
+            return
+        try:
+            from .training.champions import current_champion_keys, missing_champions
+
+            missing = missing_champions(current_champion_keys(), self._model_classes)
+        except Exception as exc:
+            self.log.debug("model-currency check skipped: %s", exc)
+            return
+        if missing:
+            self.log.info("model missing %d champion(s): %s", len(missing), missing)
+            self.control_panel.update_note_ready.emit(
+                f"ℹ {len(missing)} new champion(s) not in model — run retrain.bat when an update is available"
+            )
+
+    def show(self) -> None:
+        self.control_panel.show()
+        self.map_window.show()
+        self._place_windows()
+        self.start()  # perception runs on a background thread
+        threading.Thread(target=self._check_model_updates, daemon=True).start()
+
+
+def build_live_app(
+    model_path,
+    calibration_path=DEFAULT_CALIBRATION,
+    background_path: str | None = None,
+    debug: bool = False,
+    fast: bool = False,
+) -> LeagueMapApp:
+    from .capture import BetterCamCaptureSource, MSSCaptureSource, SnapshotCapture
+    from .detector import Detector
+    from .gamestate import make_client, read_game
+
+    log = get_logger("live")
+    calibration_path = Path(calibration_path)
+    geometry = MinimapGeometry.load(calibration_path) if calibration_path.exists() else None
+    log.info(
+        "live app: model=%s calibrated=%s rect=%s",
+        model_path,
+        geometry is not None,
+        geometry.capture_rect() if geometry else None,
+    )
+    detector = Detector(model_path, conf=0.45)  # higher conf + roster mask -> safer (fewer misclassifications)
+    client = make_client()
+    conn = {"in": False, "warned": False}
+
+    def reader():
+        try:
+            game_time, roster = read_game(client)
+            conn["warned"] = False
+            if not conn["in"]:
+                conn["in"] = True
+                log.info(
+                    "CONNECTED to game: t=%.0fs players=%d active_team=%s enemies=%s",
+                    game_time, len(roster.players), roster.active_team,
+                    [p.champion_key for p in roster.enemies()],
+                )
+            else:
+                log.debug("2999 t=%.0fs players=%d", game_time, len(roster.players))
+            return game_time, roster
+        except Exception as exc:
+            if conn["in"]:
+                conn["in"] = False
+                log.info("game ended / 2999 lost: %s", str(exc)[:80])
+            elif not conn["warned"]:
+                conn["warned"] = True
+                log.info("2999 not reachable yet (in lobby, or not in a game): %s", str(exc)[:120])
+            else:
+                log.debug("2999 unavailable: %s", str(exc)[:80])
+            return None
+
+    def capture_factory(geom):
+        rect = geom.capture_rect()
+        src = None
+        if fast:
+            try:
+                src = BetterCamCaptureSource(rect)
+                log.info("capture: BetterCam OK for rect=%s", rect)
+            except Exception as exc:
+                log.warning("capture: BetterCam failed (%s) -> mss", exc)
+        if src is None:
+            src = MSSCaptureSource(rect)
+            log.info("capture: mss OK for rect=%s", rect)
+        # Always save the first captured frame so we can see exactly what's grabbed.
+        return SnapshotCapture(src, Path("data/snapshots/first_frame.png"), logger=log)
+
+    return LeagueMapApp(
+        detector=detector,
+        geometry=geometry,
+        gamestate_reader=reader,
+        capture_factory=capture_factory,
+        league_running=window_locator.league_running,
+        capture_gate=window_locator.league_is_foreground,
+        icon_provider=make_icon_provider(ChampionIcons()),
+        background_path=background_path,
+        calibration_path=calibration_path,
+        debug=debug,
+    )
+
+
+def _dev_roster() -> Roster:
+    """A fake 5v5 whose champions match what the dev sample frame contains."""
+    enemies = ["Amumu", "Aatrox", "Sivir", "Vladimir", "Kled"]
+    allies = ["Gwen", "Corki", "Heimerdinger", "Ahri", "Lux"]
+    roles = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"]
+    players = [PlayerEntry(k, k, "CHAOS", f"E{i}", position=roles[i]) for i, k in enumerate(enemies)]
+    players += [
+        PlayerEntry(k, k, "ORDER", f"A{i}", is_active=(i == 0), position=roles[i])
+        for i, k in enumerate(allies)
+    ]
+    return Roster(players=tuple(players), active_team="ORDER")
+
+
+def build_dev_app(
+    model_path, sample_path, background_path: str | None = None, debug: bool = False
+) -> LeagueMapApp:
+    import cv2
+
+    from .capture import ImageCaptureSource
+    from .detector import Detector
+
+    sample = cv2.imread(str(sample_path))
+    h, w = sample.shape[:2]
+    geometry = MinimapGeometry([(0, 0), (w, 0), (w, h), (0, h)], canonical_size=256)
+    detector = Detector(model_path)
+    roster = _dev_roster()
+    clock = {"t": 300.0}
+
+    def reader():
+        clock["t"] += 1.0
+        return (clock["t"], roster)
+
+    def capture_factory(geom):
+        return ImageCaptureSource([sample], loop=True)
+
+    return LeagueMapApp(
+        detector=detector,
+        geometry=geometry,
+        gamestate_reader=reader,
+        capture_factory=capture_factory,
+        league_running=lambda: True,
+        icon_provider=make_icon_provider(ChampionIcons()),
+        background_path=background_path,
+        calibration_path=DEFAULT_CALIBRATION,
+        debug=debug,
+    )

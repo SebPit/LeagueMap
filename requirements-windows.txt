@@ -1,0 +1,15 @@
+# Windows runtime deps (install torch SEPARATELY from the cu128 index first —
+# see setup_windows.bat — because the Blackwell RTX 50xx needs CUDA 12.8).
+numpy>=1.26
+opencv-python-headless>=4.9
+pillow>=10
+httpx>=0.27
+pydantic>=2.6
+huggingface-hub>=0.23
+ultralytics>=8.3
+supervision>=0.22
+pyside6>=6.6
+bettercam>=1.0
+pygetwindow>=0.0.9
+psutil>=5.9
+mss>=9.0
