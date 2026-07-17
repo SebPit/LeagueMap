@@ -32,7 +32,7 @@ dropdown (and on disk as `yolo11s-minimap.orig.pt`).
 
 ## Sub-commands
 - `python -m leaguemap.training check` — list missing champions.
-- `python -m leaguemap.training generate -n 20000` — build a synthetic dataset.
+- `python -m leaguemap.training generate -n 40000` — build a synthetic dataset.
 - `python -m leaguemap.training train --data data/datasets/synthetic/data.yaml` — fine-tune.
 - `python -m leaguemap.training compare` — regression-check the installed model
   against the `.orig.pt` backup on champions both know (name-based matching).

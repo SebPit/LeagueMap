@@ -143,6 +143,16 @@ def test_regeneration_removes_stale_files_from_previous_runs(tmp_path):
     assert not stale_lbl.exists()
 
 
+def test_cli_defaults_match_the_validated_training_run():
+    # 40k images @ 60 epochs is what the 2026-07-17 retrain validated; keep it.
+    from leaguemap.training.__main__ import _build_parser
+
+    p = _build_parser()
+    assert p.parse_args(["update"]).num == 40000
+    assert p.parse_args(["update"]).epochs == 60
+    assert p.parse_args(["generate"]).num == 40000
+
+
 def test_generate_rejects_too_few_images_for_a_split(tmp_path):
     base = tmp_path / "map.png"
     Image.new("RGB", (128, 128), (20, 60, 20)).save(base)

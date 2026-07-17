@@ -22,6 +22,10 @@ MODELS_DIR = "data/models/boboyes"
 DEFAULT_MODEL = f"{MODELS_DIR}/yolo11s-minimap.pt"
 BASE_MAP = "reference/DeeperLeague/assets/lolmap.png"
 SYNTH_DIR = "data/datasets/synthetic"
+# Validated by the 2026-07-17 retrain (40k imgs / 60 epochs): val mAP50 0.993,
+# real-frame parity with the published model, ~4h on an RTX 5070 Ti Laptop.
+DEFAULT_NUM_IMAGES = 40000
+DEFAULT_EPOCHS = 60
 
 
 def _coverage_report(model_path) -> list[str]:
@@ -162,11 +166,7 @@ def _update(args) -> int:
     return 0
 
 
-def main(argv=None) -> int:
-    from ..logsetup import setup_logging
-
-    setup_logging(logging.INFO, Path("data/training.log"))
-
+def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m leaguemap.training")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -180,13 +180,13 @@ def main(argv=None) -> int:
 
     g = sub.add_parser("generate", help="build a synthetic dataset")
     g.add_argument("--out", default=SYNTH_DIR)
-    g.add_argument("-n", "--num", type=int, default=20000)
+    g.add_argument("-n", "--num", type=int, default=DEFAULT_NUM_IMAGES)
     g.add_argument("--base", default=BASE_MAP)
 
     t = sub.add_parser("train", help="fine-tune on a dataset")
     t.add_argument("--data", required=True)
     t.add_argument("--weights", default=DEFAULT_MODEL)
-    t.add_argument("--epochs", type=int, default=60)
+    t.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
 
     cp = sub.add_parser("compare", help="old vs new model on shared champions (regression check)")
     cp.add_argument("--old", default=DEFAULT_MODEL.replace(".pt", ".orig.pt"))
@@ -197,16 +197,22 @@ def main(argv=None) -> int:
     u = sub.add_parser("update", help="auto: check -> pull upstream or retrain")
     u.add_argument("--model", default=DEFAULT_MODEL)
     u.add_argument("--repo", default=DEFAULT_REPO)
-    u.add_argument("-n", "--num", type=int, default=20000)
-    u.add_argument("--epochs", type=int, default=60)
+    u.add_argument("-n", "--num", type=int, default=DEFAULT_NUM_IMAGES)
+    u.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
     u.add_argument("--base", default=BASE_MAP)
     u.add_argument(
         "--no-retrain",
         action="store_true",
         help="if no published model covers the new champs, stop instead of training",
     )
+    return p
 
-    args = p.parse_args(argv)
+
+def main(argv=None) -> int:
+    from ..logsetup import setup_logging
+
+    setup_logging(logging.INFO, Path("data/training.log"))
+    args = _build_parser().parse_args(argv)
 
     if args.cmd == "check":
         from .pipeline import check
