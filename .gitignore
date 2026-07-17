@@ -30,6 +30,7 @@ data/datasets/
 data/models/boboyes_latest/
 data/models/retrained/
 data/models/**/*.orig
+data/models/**/*.orig.pt
 
 # Hugging Face download metadata created by the model updater (training pull)
 .cache/
@@ -37,3 +38,6 @@ data/models/**/*.orig
 # OS cruft
 Thumbs.db
 .DS_Store
+
+# Retrain console log (runtime artifact)
+data/retrain_run.log

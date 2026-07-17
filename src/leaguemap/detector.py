@@ -51,6 +51,15 @@ class Detector:
 
         self.model = YOLO(str(model_path))
         self.conf = conf
+        if device is None:
+            # Pin the device explicitly: GPU when present. Leaving it None would
+            # let ultralytics decide per-call, invisibly to logs and benchmarks.
+            try:
+                import torch
+
+                device = 0 if torch.cuda.is_available() else "cpu"
+            except Exception:
+                device = None
         self.device = device
 
     def detect(self, image_bgr, allowed_keys=None) -> list[RawDetection]:

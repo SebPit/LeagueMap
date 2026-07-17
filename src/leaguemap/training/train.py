@@ -32,8 +32,10 @@ def train(dataset_yaml, base_weights, *, out_dir="data/models/retrained", epochs
         imgsz=imgsz,
         device=device,
         workers=workers,
-        project=str(out_dir),
+        # Absolute path: ultralytics >=8.4 relocates relative project dirs under runs/detect/.
+        project=str(Path(out_dir).resolve()),
         name="minimap",
         exist_ok=True,
     )
-    return Path(out_dir) / "minimap" / "weights" / "best.pt"
+    # The trainer's save_dir is authoritative for where weights actually landed.
+    return Path(model.trainer.save_dir) / "weights" / "best.pt"

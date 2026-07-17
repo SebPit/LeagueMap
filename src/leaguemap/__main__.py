@@ -58,7 +58,7 @@ def _snapshot() -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="leaguemap")
     parser.add_argument("--dev", action="store_true", help="run against a recorded frame + fake game")
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--model", default=None, help=f"detector weights (default: last dropdown choice, else {DEFAULT_MODEL})")
     parser.add_argument("--sample", default=DEFAULT_SAMPLE, help="dev capture frame")
     parser.add_argument("--background", default=DEFAULT_BACKGROUND, help="map window backdrop")
     parser.add_argument("--calibrate", action="store_true", help="(live) click the minimap top-left & bottom-right corners and save")
@@ -66,6 +66,13 @@ def main(argv=None) -> int:
     parser.add_argument("--fast", action="store_true", help="(live) use BetterCam instead of mss capture")
     parser.add_argument("--debug", action="store_true", help="verbose logging in the debug console")
     args = parser.parse_args(argv)
+
+    if args.model is None:
+        # No explicit --model: prefer the model last chosen in the dropdown.
+        from .app_config import load_config
+
+        saved = load_config(Path("data/config.json")).get("model_path")
+        args.model = saved if saved and Path(saved).exists() else DEFAULT_MODEL
 
     if args.snapshot:
         return _snapshot()

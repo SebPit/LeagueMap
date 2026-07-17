@@ -42,12 +42,13 @@ def _coverage_report(model_path) -> list[str]:
 def _install_model(src, name=None) -> Path:
     """Copy a model into the app's default models dir so it's used without --model.
 
-    The first time it overwrites a stock file it keeps a one-time backup at <name>.orig
-    so the original published weights are never lost."""
+    The first time it overwrites a stock file it keeps a one-time backup at
+    <name>.orig.pt — the .pt suffix stays last so YOLO can still load the backup
+    (for the model dropdown and `training compare`)."""
     src = Path(src)
     dst = Path(MODELS_DIR) / (name or src.name)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    backup = dst.with_suffix(dst.suffix + ".orig")
+    backup = dst.with_suffix(".orig.pt")
     if dst.exists() and not backup.exists():
         shutil.copy2(dst, backup)
     if src.resolve() != dst.resolve():
@@ -115,19 +116,19 @@ def _update(args) -> int:
         return 0
     print(f"Missing {len(missing)} champion(s): {missing}")
 
-    upstream_newer = False
     up = None
+    up_missing = None
     try:
         up = hf_hub_download(
             args.repo,
             Path(args.model).name,
             local_dir="data/models/boboyes_latest",
         )
-        upstream_newer = len(missing_champions(current, model_champion_keys(up))) < len(missing)
+        up_missing = missing_champions(current, model_champion_keys(up))
     except Exception as exc:
         print("Upstream check failed (continuing to local retrain):", exc)
 
-    action = decide_action(missing, upstream_newer)
+    action = decide_action(missing, upstream_missing=up_missing)
     print("Decision:", action)
     if action == "pull_upstream":
         installed = _install_model(up)
@@ -143,10 +144,17 @@ def _update(args) -> int:
         )
         return 0
 
+    # Warm-start from the best available weights: the upstream model, if it
+    # covers more current champions than the installed one.
+    base_weights = args.model
+    if up is not None and up_missing is not None and len(up_missing) < len(missing):
+        print(f"Upstream model is better ({len(up_missing)} missing vs {len(missing)}); warm-starting from it.")
+        base_weights = up
+
     print(f"Generating {args.num} synthetic images for {len(current)} champions...")
     generate_dataset(SYNTH_DIR, args.num, current, base_path=args.base)
-    print("Training (warm start from current weights)...")
-    best = train(Path(SYNTH_DIR) / "data.yaml", args.model, epochs=args.epochs)
+    print(f"Training (warm start from {base_weights})...")
+    best = train(Path(SYNTH_DIR) / "data.yaml", base_weights, epochs=args.epochs)
     installed = _install_model(best, name=Path(args.model).name)
     print(f"Retrained model -> {best}")
     print(f"Installed as     -> {installed}")
@@ -179,6 +187,12 @@ def main(argv=None) -> int:
     t.add_argument("--data", required=True)
     t.add_argument("--weights", default=DEFAULT_MODEL)
     t.add_argument("--epochs", type=int, default=60)
+
+    cp = sub.add_parser("compare", help="old vs new model on shared champions (regression check)")
+    cp.add_argument("--old", default=DEFAULT_MODEL.replace(".pt", ".orig.pt"))
+    cp.add_argument("--new", default=DEFAULT_MODEL)
+    cp.add_argument("-n", "--num", type=int, default=2000)
+    cp.add_argument("--base", default=BASE_MAP)
 
     u = sub.add_parser("update", help="auto: check -> pull upstream or retrain")
     u.add_argument("--model", default=DEFAULT_MODEL)
@@ -215,6 +229,24 @@ def main(argv=None) -> int:
         from .train import train
 
         print("Trained ->", train(args.data, args.weights, epochs=args.epochs))
+        return 0
+    if args.cmd == "compare":
+        from .evaluate import compare
+
+        report = compare(args.old, args.new, n_images=args.num, base_path=args.base)
+        print(f"Shared champions ({report['shared_champions']}), {args.num} synthetic images:")
+        for tag, label in (("old", args.old), ("new", args.new)):
+            s = report[tag]
+            print(
+                f"  {tag:3s} {label}: recall {s['recall']:.3f}  precision {s['precision']:.3f}  "
+                f"mean-loc-err {s['mean_loc_err']:.2f}px  (tp {s['tp']} fn {s['fn']} fp {s['fp']})"
+            )
+        if "new_on_exclusive" in report:
+            s = report["new_on_exclusive"]
+            print(
+                f"  new-only champions {report['exclusive_champions']}: recall {s['recall']:.3f}  "
+                f"precision {s['precision']:.3f}  (tp {s['tp']} fn {s['fn']} fp {s['fp']})"
+            )
         return 0
     if args.cmd == "update":
         return _update(args)

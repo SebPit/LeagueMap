@@ -37,7 +37,7 @@ python -m leaguemap --dev
 python -m leaguemap --calibrate   # once, in a custom game: click minimap top-left then bottom-right
 python -m leaguemap               # start tracking; opens the control panel + map window
 ```
-The control panel lists the 10 champions (enemies tracked by default); the map window is freely resizable onto a second screen, showing last-known positions with "last seen Xs ago" timers that fade and expire on the adjustable slider.
+The control panel lists the 10 champions (enemies tracked by default); the map window is freely resizable onto a second screen, showing last-known positions with "last seen Xs ago" timers that fade and expire on the adjustable slider. A **Model** dropdown switches between the detector checkpoints under `data/models/` at runtime (the updater keeps the previous weights selectable as "… (original)"); the choice persists across runs. Inference runs on the GPU when available.
 
 ## Status
 

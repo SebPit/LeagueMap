@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import random
+import shutil
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageEnhance
@@ -51,14 +52,24 @@ def generate_sample(base, icons_by_key, class_index, *, rng, img_size=256, max_c
     return out, labels
 
 
-def generate_dataset(out_dir, n_images, class_list, *, base_path, icon_size=64, seed=0):
-    """Write n_images synthetic samples + labels + data.yaml to out_dir."""
+def generate_dataset(out_dir, n_images, class_list, *, base_path, icon_size=64, seed=0,
+                     icons=None, val_fraction=0.1):
+    """Write n_images synthetic samples + labels + data.yaml to out_dir,
+    split into disjoint train/val subsets so validation metrics mean something."""
+    if n_images < 2:
+        raise ValueError(f"n_images must be >= 2 to build disjoint train/val splits, got {n_images}")
     out = Path(out_dir)
-    (out / "images").mkdir(parents=True, exist_ok=True)
-    (out / "labels").mkdir(parents=True, exist_ok=True)
+    n_val = min(max(1, round(n_images * val_fraction)), n_images - 1)
+    # Remove leftovers from previous runs: same-name files would otherwise leak
+    # between splits (fixed seed) or carry shifted class indices after a roster change.
+    for sub in ("images", "labels"):
+        shutil.rmtree(out / sub, ignore_errors=True)
+    for split in ("train", "val"):
+        (out / "images" / split).mkdir(parents=True, exist_ok=True)
+        (out / "labels" / split).mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
 
-    icons = ChampionIcons(cache_dir="data/icons", size=icon_size)
+    icons = icons or ChampionIcons(cache_dir="data/icons", size=icon_size)
     icons_by_key = {}
     skipped = []
     for k in class_list:
@@ -79,9 +90,10 @@ def generate_dataset(out_dir, n_images, class_list, *, base_path, icon_size=64, 
     base = Image.open(base_path).convert("RGBA")
 
     for i in range(n_images):
+        split = "val" if i < n_val else "train"
         img, labels = generate_sample(base, icons_by_key, class_index, rng=rng)
-        img.save(out / "images" / f"{i:06d}.jpg", quality=rng.randint(60, 95))
-        (out / "labels" / f"{i:06d}.txt").write_text(
+        img.save(out / "images" / split / f"{i:06d}.jpg", quality=rng.randint(60, 95))
+        (out / "labels" / split / f"{i:06d}.txt").write_text(
             "".join(f"{c} {x:.6f} {y:.6f} {w:.6f} {h:.6f}\n" for c, x, y, w, h in labels)
         )
 
@@ -90,7 +102,7 @@ def generate_dataset(out_dir, n_images, class_list, *, base_path, icon_size=64, 
     # `<cwd>/images` and fail. as_posix() keeps it backslash-free for the YAML.
     (out / "data.yaml").write_text(
         f"path: {out.resolve().as_posix()}\n"
-        f"train: images\nval: images\n"
+        f"train: images/train\nval: images/val\n"
         f"nc: {len(class_list)}\nnames: {json.dumps(class_list)}\n"
     )
     return out

@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QApplication
 
 from . import window_locator
 from .worker import PerceptionWorker
-from .app_config import load_config, save_config
+from .app_config import available_models, load_config, save_config
 from .calibration import MinimapGeometry
 from .control_panel import ControlPanel
 from .controller import Controller
@@ -86,8 +86,10 @@ class LeagueMapApp:
         background_path: str | None = None,
         calibration_path=DEFAULT_CALIBRATION,
         debug: bool = False,
+        model_path: str | None = None,
     ) -> None:
         self.calibration_path = Path(calibration_path)
+        self._model_path = str(model_path) if model_path else None
         self.control_panel = ControlPanel()
         self.map_window = MapWindow(background_path, icon_provider=icon_provider)
         self.controller = Controller(
@@ -129,12 +131,18 @@ class LeagueMapApp:
         self.map_window.set_heading_mode(self.control_panel.heading_mode())
         QApplication.instance().aboutToQuit.connect(self._shutdown)
 
+        models = available_models()
+        if self._model_path and self._model_path not in models:
+            models.insert(0, self._model_path)
+        self.control_panel.set_models(models, self._model_path)
+
         self.control_panel.start_clicked.connect(self.start)
         self.control_panel.stop_clicked.connect(self.stop)
         self.control_panel.calibrate_clicked.connect(self.calibrate)
         self.control_panel.debug_clicked.connect(self._show_console)
         self.control_panel.selection_changed.connect(self._on_selection_changed)
         self.control_panel.heading_mode_changed.connect(self._on_heading_mode_changed)
+        self.control_panel.model_changed.connect(self._on_model_changed)
 
         self._icon_prefetch = getattr(icon_provider, "prefetch", None)
         self._worker: PerceptionWorker | None = None
@@ -151,6 +159,33 @@ class LeagueMapApp:
         # Remember which *roles* are tracked so they carry to the next game.
         if self.control_panel.has_roster():
             self._cfg["tracked_roles"] = sorted(self.control_panel.tracked_roles())
+
+    def _on_model_changed(self) -> None:
+        """Load the chosen checkpoint off the GUI thread, then swap it in."""
+        path = self.control_panel.selected_model()
+        if not path or path == self._model_path:
+            return
+        self._model_path = path
+        self._cfg["model_path"] = path
+        self._set_status(f"Loading model {path}…")
+
+        conf = getattr(self.controller.detector, "conf", 0.45)
+
+        def _load():
+            try:
+                from .detector import Detector
+
+                det = Detector(path, conf=conf)
+                self.controller.set_detector(det)
+                self._model_classes = sorted(det.model.names.values())
+                self.log.info(
+                    "model switched -> %s (%d classes, device=%s)",
+                    path, len(det.model.names), det.device,
+                )
+            except Exception as exc:
+                self.log.warning("model switch failed for %s: %s", path, exc)
+
+        threading.Thread(target=_load, daemon=True).start()
 
     def _on_heading_mode_changed(self) -> None:
         # Re-render missing-champion arrows with the chosen method, immediately.
@@ -270,6 +305,7 @@ class LeagueMapApp:
                 "league_screen": self.control_panel.selected_screen_index(),
                 "display_scale": self.control_panel.display_scale(),
                 "heading_mode": self.control_panel.heading_mode(),
+                "model_path": self._model_path,
             },
         )
         self.log.info("config saved")
@@ -377,6 +413,7 @@ def build_live_app(
         background_path=background_path,
         calibration_path=calibration_path,
         debug=debug,
+        model_path=str(model_path),
     )
 
 
@@ -425,4 +462,5 @@ def build_dev_app(
         background_path=background_path,
         calibration_path=DEFAULT_CALIBRATION,
         debug=debug,
+        model_path=str(model_path),
     )

@@ -28,6 +28,13 @@ _HEADING_VALUES = ["smoothed", "last2"]
 _HEADING_LABELS = ["Smoothed (recent path)", "Last 2 frames"]
 
 
+def _model_label(path: str) -> str:
+    """Short display label: path below data/models, .orig.pt marked as original."""
+    parts = path.replace("\\", "/").split("/")
+    label = "/".join(parts[parts.index("models") + 1 :]) if "models" in parts else parts[-1]
+    return label[: -len(".orig.pt")] + " (original)" if label.endswith(".orig.pt") else label
+
+
 class ControlPanel(QWidget):
     start_clicked = Signal()
     stop_clicked = Signal()
@@ -35,6 +42,7 @@ class ControlPanel(QWidget):
     debug_clicked = Signal()
     selection_changed = Signal()
     heading_mode_changed = Signal()  # arrow-direction method toggled
+    model_changed = Signal()  # user picked a different detector checkpoint
     update_note_ready = Signal(str)  # background model-currency check -> note
 
     def __init__(self, parent=None) -> None:
@@ -42,6 +50,8 @@ class ControlPanel(QWidget):
         self.setWindowTitle("LeagueMap — Control")
         self._checks: dict[str, QCheckBox] = {}
         self._roster = None
+        self._model_values: list[str] = []
+        self._populating_models = False
         self._build()
 
     def _build(self) -> None:
@@ -109,6 +119,14 @@ class ControlPanel(QWidget):
         self.scale_combo.addItems(_SCALE_LABELS)
         scale_row.addWidget(self.scale_combo, 1)
         root.addLayout(scale_row)
+
+        # Detector checkpoint; repopulated from data/models at startup.
+        model_row = QHBoxLayout()
+        model_row.addWidget(QLabel("Model:"))
+        self.model_combo = QComboBox()
+        self.model_combo.currentIndexChanged.connect(self._emit_model_changed)
+        model_row.addWidget(self.model_combo, 1)
+        root.addLayout(model_row)
 
         self.champ_box = QGroupBox("Track champions")
         self.champ_layout = QVBoxLayout(self.champ_box)
@@ -203,6 +221,27 @@ class ControlPanel(QWidget):
     def set_selected_screen_index(self, idx: int) -> None:
         if 0 <= idx < self.screen_combo.count():
             self.screen_combo.setCurrentIndex(idx)
+
+    def _emit_model_changed(self, _index: int) -> None:
+        if not self._populating_models:
+            self.model_changed.emit()
+
+    def set_models(self, paths, current: str | None = None) -> None:
+        """Populate the model dropdown without firing model_changed."""
+        self._populating_models = True
+        try:
+            self.model_combo.clear()
+            self._model_values = [str(p) for p in paths]
+            for p in self._model_values:
+                self.model_combo.addItem(_model_label(p))
+            if current in self._model_values:
+                self.model_combo.setCurrentIndex(self._model_values.index(current))
+        finally:
+            self._populating_models = False
+
+    def selected_model(self) -> str | None:
+        i = self.model_combo.currentIndex()
+        return self._model_values[i] if 0 <= i < len(self._model_values) else None
 
     def display_scale(self) -> float:
         return _SCALE_VALUES[self.scale_combo.currentIndex()]

@@ -46,6 +46,14 @@ class Controller:
         self.geometry = geometry
         self._roster_keys = None  # force rebuild with the new geometry
 
+    def set_detector(self, detector) -> None:
+        """Swap the detection model; the engine rebuilds on the next tick.
+
+        Safe to call from another thread: the attribute swap is atomic and the
+        worker only picks the new detector up at its next engine (re)build."""
+        self.detector = detector
+        self._roster_keys = None
+
     def tick(self) -> None:
         if self.geometry is None:
             return  # not calibrated yet
