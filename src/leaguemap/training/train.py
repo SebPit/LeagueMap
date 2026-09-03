@@ -3,14 +3,35 @@ from __future__ import annotations
 
 from pathlib import Path
 
+# Checkpoints worth keeping after a run: the selected best, and last for resume.
+_KEEP_CHECKPOINTS = ("best.pt", "last.pt")
+
+
+def prune_checkpoints(save_dir, keep=_KEEP_CHECKPOINTS) -> int:
+    """Delete periodic epoch*.pt checkpoints, keeping only `keep`.
+
+    Periodic checkpoints (save_period) are insurance DURING training; once the
+    best is chosen they are pure disk cost (~20-57 MB each). Returns how many
+    were removed. Tolerant of a missing weights dir."""
+    wdir = Path(save_dir) / "weights"
+    if not wdir.is_dir():
+        return 0
+    removed = 0
+    for pt in wdir.glob("epoch*.pt"):
+        if pt.name not in keep:
+            pt.unlink()
+            removed += 1
+    return removed
+
 
 def train(dataset_yaml, base_weights, *, out_dir="data/models/retrained", epochs=60, imgsz=256,
-          device=None, workers=None, **overrides):
+          device=None, workers=None, prune=True, **overrides):
     """Warm-start from base_weights and fine-tune on the synthetic dataset.
 
     Returns the path to the best checkpoint. Extra keyword args are forwarded
-    to ultralytics model.train() verbatim (they win over our defaults).
-    """
+    to ultralytics model.train() verbatim (they win over our defaults). With
+    prune=True the periodic epoch checkpoints are deleted afterward (best/last
+    kept)."""
     import os
 
     from ultralytics import YOLO
@@ -45,4 +66,7 @@ def train(dataset_yaml, base_weights, *, out_dir="data/models/retrained", epochs
     train_args.update(overrides)
     model.train(**train_args)
     # The trainer's save_dir is authoritative for where weights actually landed.
-    return Path(model.trainer.save_dir) / "weights" / "best.pt"
+    save_dir = Path(model.trainer.save_dir)
+    if prune:
+        prune_checkpoints(save_dir)
+    return save_dir / "weights" / "best.pt"

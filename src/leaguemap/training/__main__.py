@@ -53,6 +53,39 @@ def _print_regression(report: dict) -> None:
         )
 
 
+def _quality_gates(new_model, base_model, current, base_map) -> tuple[bool, bool]:
+    """Both post-training checks, printed. Returns (sane, regression_ok):
+
+    - sane: absolute quality on a fresh, held-out, badged test set (does the new
+      model even make sense on its own).
+    - regression_ok: no worse than the base on the champions both know, on clean
+      old-style data.
+    A model should be installed only when BOTH hold (or the user forces)."""
+    from .evaluate import compare, independent_test, is_sane, should_install
+
+    print("Independent test (held-out, badged, unseen during training)...")
+    test = independent_test(
+        new_model, current, base_path=base_map,
+        out_dir=str(local_work_dir() / "datasets" / "test"),
+    )
+    print(
+        f"  test: recall {test['recall']:.3f}  precision {test['precision']:.3f}  "
+        f"mean-loc-err {test['mean_loc_err']:.2f}px  (tp {test['tp']} fn {test['fn']} fp {test['fp']})"
+    )
+    sane = is_sane(test)
+    print("Sanity:", "PASS" if sane else "FAIL")
+
+    print("Regression check: base vs new on shared champions...")
+    report = compare(
+        base_model, new_model, n_images=2000, base_path=base_map,
+        out_dir=str(local_work_dir() / "datasets" / "eval"),
+    )
+    _print_regression(report)
+    regression_ok = should_install(report["old"], report["new"])
+    print("Regression gate:", "PASS" if regression_ok else "FAIL")
+    return sane, regression_ok
+
+
 def _coverage_report(model_path) -> list[str]:
     """Print how many current champions a model covers; return the missing ones."""
     from .champions import current_champion_keys, missing_champions, model_champion_keys
@@ -191,21 +224,14 @@ def _update(args) -> int:
     )
     print(f"Retrained model -> {best}")
 
-    # Install criterion: the new model must be at least as good as the old one
-    # on the champions BOTH know (evaluated on clean old-style data), on top of
-    # covering the new ones.
-    from .evaluate import compare, should_install
-
-    print("Regression check: old vs new on shared champions...")
-    report = compare(
-        args.model, best, n_images=2000, base_path=args.base,
-        out_dir=str(local_work_dir() / "datasets" / "eval"),
-    )
-    _print_regression(report)
-
-    if not should_install(report["old"], report["new"]) and not args.force:
+    # Install criteria: the new model must make sense on its own (independent
+    # test) AND be no worse than the old one on the champions both know, on top
+    # of covering the new ones.
+    sane, regression_ok = _quality_gates(best, args.model, current, args.base)
+    if not (sane and regression_ok) and not args.force:
+        reason = "failed the independent-test sanity floor" if not sane else "regressed vs the old model"
         print(
-            "\nNOT installed: the new model regressed vs the old one on shared champions.\n"
+            f"\nNOT installed: the new model {reason}.\n"
             f"The candidate is kept at: {best}\n"
             "Re-run with --force to install it anyway (or retrain with more images/epochs)."
         )
@@ -225,7 +251,6 @@ def _make(args) -> int:
     it appears in the app's Model dropdown, and only sets it as the default when
     it passes the regression gate (or --force)."""
     from .champions import current_champion_keys
-    from .evaluate import compare, should_install
     from .synth import generate_dataset
     from .train import train
 
@@ -261,25 +286,20 @@ def _make(args) -> int:
     shutil.copy2(best, dest)
     print(f"Saved new model -> {dest}")
 
-    # Regression gate: no worse than the base (= the warm-start weights) on the
-    # champions both models know. With --set-default this base may differ from
-    # the default it overwrites, so the gate means "no worse than what it trained
-    # from" — deliberate, since that base is the best comparison we generated.
-    print("Regression check: base vs new on shared champions…")
-    report = compare(
-        base, dest, n_images=2000, base_path=args.base_map,
-        out_dir=str(local_work_dir() / "datasets" / "eval"),
-    )
-    _print_regression(report)
-    passed = should_install(report["old"], report["new"])
-    print("Gate:", "PASS" if passed else "FAIL")
+    # Two checks before activating: the model must make sense on its own
+    # (independent, held-out, badged test) AND be no worse than its warm-start
+    # base on the champions both know. With --set-default this base may differ
+    # from the default it overwrites, so the regression gate means "no worse than
+    # what it trained from" — deliberate, since that base is our best comparison.
+    sane, regression_ok = _quality_gates(dest, base, current, args.base_map)
 
     if args.set_default:
-        if passed or args.force:
+        if (sane and regression_ok) or args.force:
             installed = _install_model(dest, name=Path(DEFAULT_MODEL).name)
             print(f"Set as active model -> {installed}")
         else:
-            print("NOT set as active: the new model regressed on shared champions (use --force to override).")
+            reason = "failed the independent-test sanity floor" if not sane else "regressed on shared champions"
+            print(f"NOT set as active: the new model {reason} (use --force to override).")
             print(f"It is still available in the Model dropdown as '{args.name}'.")
             return 1
     else:

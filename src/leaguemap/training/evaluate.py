@@ -60,6 +60,25 @@ def summarize(counts: dict) -> dict:
     }
 
 
+def is_sane(stats, *, min_recall: float = 0.85, min_precision: float = 0.85) -> bool:
+    """Absolute-quality floor: the model must clear a minimum recall AND
+    precision on a held-out test set, independent of any old model. Catches a
+    run that trained to garbage even if it happens to beat the old model."""
+    return stats["recall"] >= min_recall and stats["precision"] >= min_precision
+
+
+def independent_test(model_path, champions, *, base_path, out_dir, n_images: int = 1000,
+                     seed: int = 999, conf: float = 0.25, device=None, badge_prob: float = 0.35) -> dict:
+    """Evaluate a model on a FRESH synthetic test set it never trained on.
+
+    Distinct seed from the training set (0) and the regression eval (123), so it
+    is genuinely held out; badged (badge_prob>0) to mirror real minimap
+    conditions. Returns summarized absolute stats."""
+    generate_dataset(out_dir, n_images, champions, base_path=base_path, seed=seed, badge_prob=badge_prob)
+    samples = load_samples(out_dir, champions)
+    return summarize(evaluate_model(model_path, samples, conf=conf, device=device))
+
+
 def should_install(old_stats, new_stats, *, tolerance: float = 0.03) -> bool:
     """Install gate: the new model must hold the old one's shared-champion
     quality (recall AND precision, within tolerance). Covering new champions

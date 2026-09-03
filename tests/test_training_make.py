@@ -5,7 +5,7 @@ import types
 from pathlib import Path
 
 
-def _install_fakes(monkeypatch, tmp_path, calls, gate_pass=True):
+def _install_fakes(monkeypatch, tmp_path, calls, gate_pass=True, sane=True):
     """Stub the heavy training/eval deps so the CLI flow is testable offline."""
     champs = types.ModuleType("leaguemap.training.champions")
     champs.current_champion_keys = lambda *a, **k: ["Ahri", "Sett", "Zed"]
@@ -41,6 +41,10 @@ def _install_fakes(monkeypatch, tmp_path, calls, gate_pass=True):
         "new": {"recall": 0.9, "precision": 0.9, "mean_loc_err": 1.0, "tp": 9, "fn": 1, "fp": 0},
     }
     evalmod.should_install = lambda old, new, **k: gate_pass
+    evalmod.independent_test = lambda *a, **k: {
+        "recall": 0.95, "precision": 0.95, "mean_loc_err": 1.0, "tp": 19, "fn": 1, "fp": 0,
+    }
+    evalmod.is_sane = lambda stats, **k: sane
     monkeypatch.setitem(sys.modules, "leaguemap.training.evaluate", evalmod)
 
 
@@ -102,3 +106,18 @@ def test_make_set_default_blocked_when_gate_fails(tmp_path, monkeypatch):
     rc = main(["make", "--name", "c", "--set-default", "--force"])
     assert rc == 0
     assert default.read_bytes() == b"NEWMODEL"
+
+
+def test_make_set_default_blocked_when_independent_test_fails(tmp_path, monkeypatch):
+    from leaguemap.training.__main__ import main
+
+    monkeypatch.chdir(tmp_path)
+    default = tmp_path / "data" / "models" / "boboyes" / "yolo11s-minimap.pt"
+    default.parent.mkdir(parents=True)
+    default.write_bytes(b"OLD")
+    # Regression passes but the independent-test sanity floor fails -> blocked.
+    _install_fakes(monkeypatch, tmp_path, {}, gate_pass=True, sane=False)
+
+    rc = main(["make", "--name", "c", "--set-default"])
+    assert rc == 1
+    assert default.read_bytes() == b"OLD"
