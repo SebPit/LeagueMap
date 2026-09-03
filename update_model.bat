@@ -5,6 +5,11 @@ REM It overwrites data\models\boboyes\*.pt, which the app loads by default.
 setlocal
 set "HERE=%~dp0"
 set "VENV=%USERPROFILE%\.leaguemap\venv"
+if not exist "%VENV%\Scripts\python.exe" (
+    echo LeagueMap venv not found at %VENV% - run setup_windows.bat first.
+    pause
+    exit /b 1
+)
 set "PYTHONPATH=%HERE%src"
 echo Pulling the newest published model (no training)...
 echo.

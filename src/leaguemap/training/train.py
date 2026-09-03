@@ -5,10 +5,11 @@ from pathlib import Path
 
 
 def train(dataset_yaml, base_weights, *, out_dir="data/models/retrained", epochs=60, imgsz=256,
-          device=None, workers=None):
+          device=None, workers=None, **overrides):
     """Warm-start from base_weights and fine-tune on the synthetic dataset.
 
-    Returns the path to the best checkpoint.
+    Returns the path to the best checkpoint. Extra keyword args are forwarded
+    to ultralytics model.train() verbatim (they win over our defaults).
     """
     import os
 
@@ -26,7 +27,7 @@ def train(dataset_yaml, base_weights, *, out_dir="data/models/retrained", epochs
         workers = 0 if os.name == "nt" else 8
 
     model = YOLO(str(base_weights))  # warm start from the current weights
-    model.train(
+    train_args = dict(
         data=str(dataset_yaml),
         epochs=epochs,
         imgsz=imgsz,
@@ -36,6 +37,12 @@ def train(dataset_yaml, base_weights, *, out_dir="data/models/retrained", epochs
         project=str(Path(out_dir).resolve()),
         name="minimap",
         exist_ok=True,
+        # Fine-tune recipe (EMA, AMP and close_mosaic are ultralytics defaults):
+        cos_lr=True,       # cosine LR decay instead of linear
+        save_period=5,     # periodic epoch checkpoints alongside best/last
+        patience=15,       # early-stop a plateaued run instead of burning GPU-hours
     )
+    train_args.update(overrides)
+    model.train(**train_args)
     # The trainer's save_dir is authoritative for where weights actually landed.
     return Path(model.trainer.save_dir) / "weights" / "best.pt"
