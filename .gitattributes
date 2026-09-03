@@ -1,0 +1,4 @@
+# Windows runs the .bat/.ps1 files straight from this checkout (possibly over
+# \\wsl.localhost), so they must check out with CRLF endings.
+*.bat text eol=crlf
+*.ps1 text eol=crlf

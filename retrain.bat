@@ -6,6 +6,10 @@ REM (warm-started from the current weights) and installs it. This can take a whi
 REM
 REM If you only want to refresh to the newest published model and never train,
 REM use update_model.bat instead.
-cd /d %~dp0
-".venv-win\Scripts\python.exe" -m leaguemap.training update %*
+setlocal
+set "HERE=%~dp0"
+set "VENV=%USERPROFILE%\.leaguemap\venv"
+set "PYTHONPATH=%HERE%src"
+"%VENV%\Scripts\python.exe" -c "import os, sys, runpy; os.chdir(sys.argv[1]); sys.argv = ['leaguemap.training'] + sys.argv[2:]; runpy.run_module('leaguemap.training', run_name='__main__')" "%HERE%." update %*
 pause
+endlocal
