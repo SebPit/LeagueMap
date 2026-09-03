@@ -303,6 +303,14 @@ class LeagueMapApp:
         if self._retrain_proc is not None and self._retrain_proc.poll() is None:
             self._set_status("A retrain is already running — see its console window.")
             return
+        # The child runs `-m leaguemap.training` from this checkout. When the app
+        # was launched from \\wsl.localhost (a local stub chdir'd here), the module
+        # is importable only via src on PYTHONPATH — sys.path from this process
+        # doesn't propagate to a subprocess, so pass it explicitly.
+        checkout = os.getcwd()
+        env = dict(os.environ)
+        src = os.path.join(checkout, "src")
+        env["PYTHONPATH"] = src + os.pathsep + env.get("PYTHONPATH", "")
         answer = QMessageBox.question(
             self.control_panel,
             "Retrain model",
@@ -316,9 +324,10 @@ class LeagueMapApp:
         if answer != QMessageBox.StandardButton.Yes:
             return
         flags = subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0
-        self._retrain_proc = subprocess.Popen(retrain_argv(sys.executable), creationflags=flags)
+        argv = retrain_argv(sys.executable)
+        self._retrain_proc = subprocess.Popen(argv, creationflags=flags, cwd=checkout, env=env)
         self._set_status("Retrain started in a separate console window…")
-        self.log.info("retrain launched: %s (pid %s)", retrain_argv(sys.executable), self._retrain_proc.pid)
+        self.log.info("retrain launched: %s (pid %s, cwd %s)", argv, self._retrain_proc.pid, checkout)
 
     def _show_console(self) -> None:
         self.log_console.show()

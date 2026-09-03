@@ -40,4 +40,11 @@ Thumbs.db
 .DS_Store
 
 # Retrain console log (runtime artifact)
-data/retrain_run.log
+data/retrain_run*.log
+
+# Local scratch validation renders + extra third-party reference clones (each
+# has its own .git). The committed base map lives under reference/DeeperLeague.
+data/validation/
+reference/DeepestLeague/
+reference/LOL_Minimap_Tracker/
+reference/ROFL/
