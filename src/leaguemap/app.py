@@ -38,6 +38,24 @@ DEFAULT_CALIBRATION = Path("data/calibration/minimap.json")
 LOG_FILE = Path("data/leaguemap.log")
 CONFIG_FILE = Path("data/config.json")
 
+# A restored window must have at least this many px on some screen in both
+# axes, or it can be neither seen nor grabbed by its title bar.
+_MIN_VISIBLE_PX = 40
+
+
+def rect_is_visible(geom, screen_rects, min_px: int = _MIN_VISIBLE_PX) -> bool:
+    """True if (x, y, w, h) overlaps some screen by at least min_px in both axes.
+
+    Saved geometries can reference monitors that no longer exist (layout
+    changed between sessions); restoring one puts the window off-screen."""
+    x, y, w, h = geom
+    for sx, sy, sw, sh in screen_rects:
+        overlap_w = min(x + w, sx + sw) - max(x, sx)
+        overlap_h = min(y + h, sy + sh) - max(y, sy)
+        if overlap_w >= min_px and overlap_h >= min_px:
+            return True
+    return False
+
 
 def make_icon_provider(icons: ChampionIcons):
     """GUI-safe champion_key -> QPixmap provider that NEVER blocks on network.
@@ -276,19 +294,31 @@ class LeagueMapApp:
 
     def _place_windows(self) -> None:
         """Restore saved window geometry, else default to the SECOND monitor
-        (the one League isn't on)."""
+        (the one League isn't on). A saved geometry is only trusted while it is
+        still visible on the CURRENT screen layout — monitors move between
+        sessions, and restoring a stale rect opens the window off-screen."""
         screens = QGuiApplication.screens()
         primary = QGuiApplication.primaryScreen()
         secondary = next((s for s in screens if s != primary), primary)
         area = secondary.availableGeometry()
+        rects = [
+            (g.x(), g.y(), g.width(), g.height())
+            for g in (s.availableGeometry() for s in screens)
+        ]
 
-        if self._cfg.get("panel_geom"):
-            self.control_panel.setGeometry(*self._cfg["panel_geom"])
+        panel_geom = self._cfg.get("panel_geom")
+        if panel_geom and rect_is_visible(panel_geom, rects):
+            self.control_panel.setGeometry(*panel_geom)
         else:
+            if panel_geom:
+                self.log.info("saved panel_geom %s is off-screen — using default", panel_geom)
             self.control_panel.setGeometry(area.left() + 20, area.top() + 20, 320, 640)
-        if self._cfg.get("map_geom"):
-            self.map_window.setGeometry(*self._cfg["map_geom"])
+        map_geom = self._cfg.get("map_geom")
+        if map_geom and rect_is_visible(map_geom, rects):
+            self.map_window.setGeometry(*map_geom)
         else:
+            if map_geom:
+                self.log.info("saved map_geom %s is off-screen — using default", map_geom)
             self.map_window.setGeometry(area.left() + 360, area.top() + 20, 640, 640)
 
     def _save_config(self) -> None:
