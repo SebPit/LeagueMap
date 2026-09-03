@@ -3,10 +3,33 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import DEFAULT_PATIENCE
+from . import DEFAULT_MIN_DELTA, DEFAULT_PATIENCE
 
 # Checkpoints worth keeping after a run: the selected best, and last for resume.
 _KEEP_CHECKPOINTS = ("best.pt", "last.pt")
+
+
+class _MinDeltaStopper:
+    """Early-stop helper: negligible fitness gains count as no improvement.
+
+    Ultralytics' built-in EarlyStopping resets its patience window on ANY fitness
+    increase, even 1e-5, so a metric that keeps inching up in the 5th decimal can
+    defer stopping far past the point of real convergence. This treats gains below
+    `min_delta` as noise and reports "stop" after `patience` epochs without a real
+    improvement. It only ever stops EARLIER than the built-in stopper, and never
+    affects which checkpoint is kept (the trainer selects best.pt itself)."""
+
+    def __init__(self, patience: int, min_delta: float) -> None:
+        self.patience = patience
+        self.min_delta = min_delta
+        self.best = None
+        self.best_epoch = 0
+
+    def update(self, epoch: int, fitness: float) -> bool:
+        if self.best is None or fitness > self.best + self.min_delta:
+            self.best, self.best_epoch = fitness, epoch
+            return False
+        return (epoch - self.best_epoch) >= self.patience
 
 
 def prune_checkpoints(save_dir, keep=_KEEP_CHECKPOINTS) -> int:
@@ -27,13 +50,14 @@ def prune_checkpoints(save_dir, keep=_KEEP_CHECKPOINTS) -> int:
 
 
 def train(dataset_yaml, base_weights, *, out_dir="data/models/retrained", epochs=60, imgsz=256,
-          device=None, workers=None, prune=True, **overrides):
+          device=None, workers=None, prune=True, min_delta=DEFAULT_MIN_DELTA, **overrides):
     """Warm-start from base_weights and fine-tune on the synthetic dataset.
 
     Returns the path to the best checkpoint. Extra keyword args are forwarded
     to ultralytics model.train() verbatim (they win over our defaults). With
     prune=True the periodic epoch checkpoints are deleted afterward (best/last
-    kept)."""
+    kept). min_delta adds noise-aware early stopping on top of ultralytics'
+    built-in stopper (set min_delta=0 to disable)."""
     import os
 
     from ultralytics import YOLO
@@ -50,6 +74,23 @@ def train(dataset_yaml, base_weights, *, out_dir="data/models/retrained", epochs
         workers = 0 if os.name == "nt" else 8
 
     model = YOLO(str(base_weights))  # warm start from the current weights
+
+    # Noise-aware early stop: fires (only earlier than the built-in) once fitness
+    # hasn't gained >= min_delta for `patience` epochs. on_fit_epoch_end runs
+    # before the trainer's `if self.stop: break`, so setting stop there is honored.
+    if min_delta and min_delta > 0:
+        stopper = _MinDeltaStopper(overrides.get("patience", DEFAULT_PATIENCE), min_delta)
+
+        def _min_delta_early_stop(trainer):
+            try:
+                fitness = trainer.fitness
+                if fitness is not None and stopper.update(int(trainer.epoch), float(fitness)):
+                    trainer.stop = True
+            except Exception:
+                pass  # never let the stopper break training
+
+        model.add_callback("on_fit_epoch_end", _min_delta_early_stop)
+
     train_args = dict(
         data=str(dataset_yaml),
         epochs=epochs,

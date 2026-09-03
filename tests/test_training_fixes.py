@@ -49,6 +49,10 @@ def _stub_ultralytics(monkeypatch, tmp_path, recorded):
         def __init__(self, weights):
             recorded["weights"] = weights
             self.trainer = None
+            recorded["callbacks"] = []
+
+        def add_callback(self, event, cb):
+            recorded["callbacks"].append(event)
 
         def train(self, **kwargs):
             recorded["kwargs"] = kwargs

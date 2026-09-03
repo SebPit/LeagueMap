@@ -12,3 +12,7 @@ DEFAULT_EPOCHS = 60
 # immediately and only creeps in the 3rd decimal, so a shorter patience saves
 # GPU with negligible risk (best.pt is the best-val checkpoint regardless).
 DEFAULT_PATIENCE = 10
+# Fitness gains below this count as noise for early-stopping: ultralytics' own
+# stopper resets patience on ANY increase (even 1e-5), which can keep a flat run
+# alive; treating sub-DELTA gains as "no improvement" makes patience meaningful.
+DEFAULT_MIN_DELTA = 0.001
