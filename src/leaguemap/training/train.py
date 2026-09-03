@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import DEFAULT_PATIENCE
+
 # Checkpoints worth keeping after a run: the selected best, and last for resume.
 _KEEP_CHECKPOINTS = ("best.pt", "last.pt")
 
@@ -59,9 +61,9 @@ def train(dataset_yaml, base_weights, *, out_dir="data/models/retrained", epochs
         name="minimap",
         exist_ok=True,
         # Fine-tune recipe (EMA, AMP and close_mosaic are ultralytics defaults):
-        cos_lr=True,       # cosine LR decay instead of linear
-        save_period=5,     # periodic epoch checkpoints alongside best/last
-        patience=15,       # early-stop a plateaued run instead of burning GPU-hours
+        cos_lr=True,               # cosine LR decay instead of linear
+        save_period=5,             # periodic epoch checkpoints alongside best/last
+        patience=DEFAULT_PATIENCE,  # early-stop a plateaued run instead of burning GPU-hours
     )
     train_args.update(overrides)
     model.train(**train_args)

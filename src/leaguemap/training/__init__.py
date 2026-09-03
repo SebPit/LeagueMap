@@ -8,4 +8,7 @@ updated upstream model)."""
 # "Update for current patch" preset can never drift from the CLI's defaults.
 DEFAULT_NUM_IMAGES = 40000
 DEFAULT_EPOCHS = 60
-DEFAULT_PATIENCE = 15
+# ~17% of the schedule: this warm-started fine-tune hits the ceiling almost
+# immediately and only creeps in the 3rd decimal, so a shorter patience saves
+# GPU with negligible risk (best.pt is the best-val checkpoint regardless).
+DEFAULT_PATIENCE = 10
