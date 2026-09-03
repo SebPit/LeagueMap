@@ -32,7 +32,7 @@ GAME2 = _roster(
 )
 
 
-def _make_app(tmp_path, monkeypatch, cfg=None):
+def _make_app(tmp_path, monkeypatch, cfg=None, model_path=None):
     import leaguemap.app as app_mod
 
     monkeypatch.setattr(app_mod, "LOG_FILE", tmp_path / "leaguemap.log")
@@ -46,6 +46,7 @@ def _make_app(tmp_path, monkeypatch, cfg=None):
         capture_factory=lambda geom: None,
         league_running=lambda: False,
         calibration_path=tmp_path / "minimap.json",
+        model_path=model_path,
     )
     monkeypatch.setattr(app, "start", lambda: None)  # no worker thread in tests
     return app
@@ -125,3 +126,18 @@ def test_save_config_persists_map_state(qapp, tmp_path, monkeypatch):
     app._save_config()
     saved = json.loads((tmp_path / "config.json").read_text())
     assert saved["map_state"] == "maximized"
+
+
+def test_selected_model_persists_to_config(qapp, tmp_path, monkeypatch):
+    # The model the app started with is written back on save, so reopening the
+    # program keeps the same detector.
+    app = _make_app(tmp_path, monkeypatch, model_path="data/models/boboyes/yolo11s-minimap.pt")
+    app._save_config()
+    saved = json.loads((tmp_path / "config.json").read_text())
+    assert saved["model_path"] == "data/models/boboyes/yolo11s-minimap.pt"
+
+    # A later in-app switch also persists.
+    app._model_path = "data/models/custom/best.pt"
+    app._save_config()
+    saved = json.loads((tmp_path / "config.json").read_text())
+    assert saved["model_path"] == "data/models/custom/best.pt"
