@@ -29,9 +29,9 @@ Run League in **borderless** mode. Then, **once**, in a custom game with the min
 ```
 .venv-win\Scripts\python -m leaguemap --calibrate
 ```
-A dimmed fullscreen overlay appears — **click the minimap's 4 corners in order:
-top-left, top-right, bottom-right, bottom-left**. It saves to
-`data\calibration\minimap.json`. Recalibrate only if you change the Minimap-Scale slider.
+A dimmed fullscreen overlay appears — **click the minimap's top-left corner, then its
+bottom-right corner** (2 clicks; the square minimap's other two corners are derived). It
+saves to `data\calibration\minimap.json`. Recalibrate only if you change the Minimap-Scale slider.
 
 Then start tracking:
 ```

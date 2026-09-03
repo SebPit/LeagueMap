@@ -4,7 +4,7 @@ Read League of Legends champion positions off **your own minimap** (vision-limit
 
 ## How it works (Step 1 — perception)
 
-1. **Calibrate once** — click the four corners of your minimap in a custom game (borderless). Stored until you recalibrate.
+1. **Calibrate once** — click your minimap's top-left then bottom-right corner in a custom game (borderless). Stored until you recalibrate.
 2. **Capture** the minimap rect at ~10 Hz, resize to a canonical input.
 3. **Detect** champion blobs (YOLO11), **identify** each against *this game's 10 champions* (from Riot's local Live Client Data API + Data Dragon icons), **track** for stable IDs.
 4. **Fuse** with the API game clock into a `WorldState` of last-known positions.
@@ -34,10 +34,10 @@ python -m leaguemap --dev
 
 **Live (Windows, League running):**
 ```bash
-python -m leaguemap --calibrate   # once, in a custom game: click the 4 minimap corners
+python -m leaguemap --calibrate   # once, in a custom game: click minimap top-left then bottom-right
 python -m leaguemap               # start tracking; opens the control panel + map window
 ```
-The control panel lists the 10 champions (enemies tracked by default); the map window is freely resizable onto a second screen, showing last-known positions with "last seen Xs ago" timers that fade and expire on the adjustable slider.
+The control panel lists the 10 champions (enemies tracked by default); the map window is freely resizable onto a second screen, showing last-known positions with "last seen Xs ago" timers that fade and expire on the adjustable slider. A **Model** dropdown switches between the detector checkpoints under `data/models/` at runtime (the updater keeps the previous weights selectable as "… (original)"); the choice persists across runs. Inference runs on the GPU when available.
 
 ## Status
 

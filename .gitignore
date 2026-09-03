@@ -1,30 +1,43 @@
-# Python
+# Python bytecode / build artifacts
 __pycache__/
 *.py[cod]
 *.egg-info/
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
+build/
+dist/
 
-# Virtual envs
+# Virtual environments
+.venv-win/
 .venv/
-venv/
+env/
 
-# Cloned prior-art repos (mined for reference, not vendored)
-reference/
+# User-specific runtime state (regenerated; calibration + window config are personal)
+data/config.json
+data/calibration/
+data/leaguemap.log
+data/training.log
+data/screen_full.png
+data/snapshots/
 
-# Large/local artifacts: model weights, champion icons, calibration, datasets
-data/models/
+# Stray Ultralytics auto-downloads in the repo root (AMP check pulls e.g. yolo*.pt);
+# the real detector weights under data/models/boboyes/ are still committed.
+/*.pt
+runs/
+datasets/
+
+# Regenerable caches and training outputs (the detector weights ARE committed below)
 data/icons/
 data/datasets/
-data/calibration/
-data/validation/
-*.pt
-*.onnx
-*.engine
-*.npz
+data/models/boboyes_latest/
+data/models/retrained/
+data/models/**/*.orig
+data/models/**/*.orig.pt
 
-# OS / editor
+# Hugging Face download metadata created by the model updater (training pull)
+.cache/
+
+# OS cruft
+Thumbs.db
 .DS_Store
-.idea/
-.vscode/
+
+# Retrain console log (runtime artifact)
+data/retrain_run.log

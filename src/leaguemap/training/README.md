@@ -21,18 +21,21 @@ It will:
 3. else **try upstream** — download the author's latest model; if it now covers
    the new champions, it tells you to use that (no training needed).
 4. else **retrain** — scrape current-patch champion icons, generate a synthetic
-   YOLO dataset, and fine-tune **warm-started from your current weights**. Prints
-   the path to the new model.
+   YOLO dataset (with a held-out val split), and fine-tune **warm-started from
+   your current weights** (or the author's newer model, if it covers more
+   champions). Installs the result over the default weights, keeping a one-time
+   `.orig` backup.
 
-Then point the app at the new weights:
-```bash
-python -m leaguemap --model data/models/retrained/minimap/weights/best.pt
-```
+The retrained model is installed over the default weights automatically; just start
+LeagueMap normally. The previous weights stay selectable in the app's Model
+dropdown (and on disk as `yolo11s-minimap.orig.pt`).
 
 ## Sub-commands
 - `python -m leaguemap.training check` — list missing champions.
-- `python -m leaguemap.training generate -n 20000` — build a synthetic dataset.
+- `python -m leaguemap.training generate -n 40000` — build a synthetic dataset.
 - `python -m leaguemap.training train --data data/datasets/synthetic/data.yaml` — fine-tune.
+- `python -m leaguemap.training compare` — regression-check the installed model
+  against the `.orig.pt` backup on champions both know (name-based matching).
 
 ## Notes
 - Synthetic data uses Data Dragon icons composited onto the SR minimap with

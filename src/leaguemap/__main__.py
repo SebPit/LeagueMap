@@ -58,14 +58,21 @@ def _snapshot() -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="leaguemap")
     parser.add_argument("--dev", action="store_true", help="run against a recorded frame + fake game")
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--model", default=None, help=f"detector weights (default: last dropdown choice, else {DEFAULT_MODEL})")
     parser.add_argument("--sample", default=DEFAULT_SAMPLE, help="dev capture frame")
     parser.add_argument("--background", default=DEFAULT_BACKGROUND, help="map window backdrop")
-    parser.add_argument("--calibrate", action="store_true", help="(live) capture 4 corners and save")
+    parser.add_argument("--calibrate", action="store_true", help="(live) click the minimap top-left & bottom-right corners and save")
     parser.add_argument("--snapshot", action="store_true", help="capture the calibrated minimap once and save it")
     parser.add_argument("--fast", action="store_true", help="(live) use BetterCam instead of mss capture")
     parser.add_argument("--debug", action="store_true", help="verbose logging in the debug console")
     args = parser.parse_args(argv)
+
+    if args.model is None:
+        # No explicit --model: prefer the model last chosen in the dropdown.
+        from .app_config import load_config
+
+        saved = load_config(Path("data/config.json")).get("model_path")
+        args.model = saved if saved and Path(saved).exists() else DEFAULT_MODEL
 
     if args.snapshot:
         return _snapshot()
@@ -75,12 +82,23 @@ def main(argv=None) -> int:
     qt = QApplication(sys.argv[:1])
 
     if args.calibrate:
+        from PySide6.QtGui import QGuiApplication
+
+        from .app_config import load_config
         from .calibrate import CalibrationOverlay
         from .calibration import MinimapGeometry
 
+        # Respect the saved League-monitor + display-scale so CLI calibration works
+        # on multi-monitor setups, exactly like the in-app Calibrate button.
+        cfg = load_config(Path("data/config.json"))
+        screens = QGuiApplication.screens()
+        idx = cfg.get("league_screen", 0)
+        screen = screens[idx] if 0 <= idx < len(screens) else None
+        scale = cfg.get("display_scale", 0.0)
+
         out = Path("data/calibration/minimap.json")
         out.parent.mkdir(parents=True, exist_ok=True)
-        overlay = CalibrationOverlay()
+        overlay = CalibrationOverlay(target_screen=screen, scale_override=scale)
 
         def _save(points):
             MinimapGeometry(corners_screen=points).save(out)
