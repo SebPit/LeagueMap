@@ -43,6 +43,11 @@ Then start tracking via the **desktop shortcut** (or `run_leaguemap.bat`).
 The control panel shows this game's 10 champions; the map shows the tracked ones'
 last-known positions. Adjust who-to-show and the hide-after-N-seconds slider live.
 
+The **map window opens itself when a game is found and closes between games** —
+across games it keeps tracking the same *roles* (e.g. enemy jungle + mid), applied
+to whoever plays them next game, and it reopens exactly where you left it
+(position, size, maximized or fullscreen).
+
 Tip: the **Model** dropdown in the control panel switches detector checkpoints
 (e.g. `boboyes/yolo11s-minimap` is slightly more accurate, still fast).
 

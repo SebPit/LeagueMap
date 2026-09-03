@@ -55,6 +55,38 @@ def retrain_argv(python_exe) -> list[str]:
     return [exe, "-m", "leaguemap.training", "update"]
 
 
+def window_placement(widget) -> tuple[list[int], str]:
+    """(normal-geometry rect, state) for persisting a window's placement.
+
+    A maximized/fullscreen window's geometry() is the blown-up rect; persist
+    the NORMAL rect plus the state so a restart restores both the flag and
+    where the window lands when un-maximized."""
+    if widget.isFullScreen():
+        state = "fullscreen"
+    elif widget.isMaximized():
+        state = "maximized"
+    else:
+        state = "normal"
+    g = widget.normalGeometry() if state != "normal" else widget.geometry()
+    if g.isNull():  # never left normal state -> normalGeometry can be null
+        g = widget.geometry()
+    return [g.x(), g.y(), g.width(), g.height()], state
+
+
+def apply_placement(widget, rect, state: str) -> None:
+    """Restore a window_placement() result (without showing the widget)."""
+    from PySide6.QtCore import Qt
+
+    if rect:
+        widget.setGeometry(*rect)
+    if state == "maximized":
+        widget.setWindowState(Qt.WindowState.WindowMaximized)
+    elif state == "fullscreen":
+        widget.setWindowState(Qt.WindowState.WindowFullScreen)
+    else:
+        widget.setWindowState(Qt.WindowState.WindowNoState)
+
+
 def rect_is_visible(geom, screen_rects, min_px: int = _MIN_VISIBLE_PX) -> bool:
     """True if (x, y, w, h) overlaps some screen by at least min_px in both axes.
 
@@ -181,6 +213,8 @@ class LeagueMapApp:
 
     # --- loop callbacks --------------------------------------------------
     def _on_roster(self, roster) -> None:
+        if not self.map_window.isVisible():
+            self.map_window.show()  # a game is on — bring the map back
         self.control_panel.set_roster(roster, self._cfg.get("tracked_roles"))
         self.log.info("game roster loaded: %s", [p.champion_key for p in roster.players])
         if self._icon_prefetch:  # warm icon cache off the GUI thread
@@ -228,6 +262,7 @@ class LeagueMapApp:
     def _on_game_ended(self) -> None:
         """Game ended/left — reset to a clean waiting state, ready for the next game."""
         self.map_window.clear()
+        self.map_window.hide()  # no game, no map; _on_roster reopens it
         self.control_panel.clear_roster()
         self._last_ws_at = 0.0
         self._set_status("Waiting for a game…")
@@ -356,23 +391,27 @@ class LeagueMapApp:
                 self.log.info("saved panel_geom %s is off-screen — using default", panel_geom)
             self.control_panel.setGeometry(area.left() + 20, area.top() + 20, 320, 640)
         map_geom = self._cfg.get("map_geom")
+        map_state = self._cfg.get("map_state", "normal")
         if map_geom and rect_is_visible(map_geom, rects):
-            self.map_window.setGeometry(*map_geom)
+            apply_placement(self.map_window, map_geom, map_state)
         else:
             if map_geom:
                 self.log.info("saved map_geom %s is off-screen — using default", map_geom)
-            self.map_window.setGeometry(area.left() + 360, area.top() + 20, 640, 640)
+            apply_placement(
+                self.map_window, [area.left() + 360, area.top() + 20, 640, 640], map_state
+            )
 
     def _save_config(self) -> None:
         pg = self.control_panel.geometry()
-        mg = self.map_window.geometry()
+        mg, map_state = window_placement(self.map_window)
         save_config(
             CONFIG_FILE,
             {
                 "max_age": int(self.control_panel.max_age()),
                 "update_hz": self.control_panel.update_hz(),
                 "panel_geom": [pg.x(), pg.y(), pg.width(), pg.height()],
-                "map_geom": [mg.x(), mg.y(), mg.width(), mg.height()],
+                "map_geom": mg,
+                "map_state": map_state,
                 "tracked_roles": self._cfg.get("tracked_roles", []),
                 "league_screen": self.control_panel.selected_screen_index(),
                 "display_scale": self.control_panel.display_scale(),
@@ -404,7 +443,8 @@ class LeagueMapApp:
 
     def show(self) -> None:
         self.control_panel.show()
-        self.map_window.show()
+        # The map window stays hidden until a game's roster arrives (_on_roster
+        # shows it, _on_game_ended hides it again) — no game, no map.
         self._place_windows()
         self.start()  # perception runs on a background thread
         threading.Thread(target=self._check_model_updates, daemon=True).start()

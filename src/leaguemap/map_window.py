@@ -23,6 +23,9 @@ class MapWindow(QWidget):
     def __init__(self, background_path: str | None = None, icon_provider=None, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("LeagueMap — Observer")
+        # Auto-shown when a game starts — never steal focus from League (the
+        # capture gate needs League to stay the foreground window).
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.resize(640, 640)
         self.setMinimumSize(200, 200)
         self._bg = QPixmap(background_path) if background_path else QPixmap()
