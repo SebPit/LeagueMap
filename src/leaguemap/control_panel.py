@@ -22,6 +22,20 @@ from PySide6.QtWidgets import (
 
 from .app_config import model_display_label
 
+# Running-state dot: green while capturing, amber while idle-waiting, grey off.
+DOT_COLORS = {"tracking": "#3fb950", "waiting": "#d29922", "off": "#8b949e"}
+
+
+def status_level(text: str) -> str:
+    """Classify a status message into a running-indicator level."""
+    t = text.lower()
+    if "tracking" in t or "in game" in t:
+        return "tracking"
+    if "not running" in t or "stopped" in t:
+        return "off"
+    return "waiting"
+
+
 _SCALE_VALUES = [0.0, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 _SCALE_LABELS = ["Auto", "100%", "125%", "150%", "175%", "200%", "250%"]
 
@@ -31,8 +45,6 @@ _HEADING_LABELS = ["Smoothed (recent path)", "Last 2 frames"]
 
 
 class ControlPanel(QWidget):
-    start_clicked = Signal()
-    stop_clicked = Signal()
     calibrate_clicked = Signal()
     debug_clicked = Signal()
     selection_changed = Signal()
@@ -53,8 +65,16 @@ class ControlPanel(QWidget):
     def _build(self) -> None:
         root = QVBoxLayout(self)
 
+        # Running indicator: a colored dot + the status text. The perception
+        # worker auto-runs and self-idles, so the dot (not a Start/Stop button)
+        # is how the user sees whether it's tracking, waiting, or off.
+        status_row = QHBoxLayout()
+        self.status_dot = QLabel("●")
+        self.status_dot.setStyleSheet(f"color: {DOT_COLORS['off']};")
+        status_row.addWidget(self.status_dot)
         self.status = QLabel("Waiting for League…")
-        root.addWidget(self.status)
+        status_row.addWidget(self.status, 1)
+        root.addLayout(status_row)
 
         # Small, non-obstructive note: only shown if the model is missing champions.
         self.update_note = QLabel("")
@@ -65,15 +85,11 @@ class ControlPanel(QWidget):
         self.update_note_ready.connect(self._apply_update_note)
 
         buttons = QHBoxLayout()
-        self.start_btn = QPushButton("Start")
-        self.stop_btn = QPushButton("Stop")
         self.calibrate_btn = QPushButton("Calibrate")
         self.debug_btn = QPushButton("Debug Console")
-        self.start_btn.clicked.connect(self.start_clicked)
-        self.stop_btn.clicked.connect(self.stop_clicked)
         self.calibrate_btn.clicked.connect(self.calibrate_clicked)
         self.debug_btn.clicked.connect(self.debug_clicked)
-        for b in (self.start_btn, self.stop_btn, self.calibrate_btn, self.debug_btn):
+        for b in (self.calibrate_btn, self.debug_btn):
             buttons.addWidget(b)
         root.addLayout(buttons)
 
@@ -141,6 +157,7 @@ class ControlPanel(QWidget):
     # --- API -------------------------------------------------------------
     def set_status(self, text: str) -> None:
         self.status.setText(text)
+        self.status_dot.setStyleSheet(f"color: {DOT_COLORS[status_level(text)]};")
 
     def _apply_update_note(self, text: str) -> None:
         self.update_note.setText(text)

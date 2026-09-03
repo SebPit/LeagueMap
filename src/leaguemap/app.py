@@ -217,8 +217,6 @@ class LeagueMapApp:
             models.insert(0, self._model_path)
         self.control_panel.set_models(models, self._model_path)
 
-        self.control_panel.start_clicked.connect(self.start)
-        self.control_panel.stop_clicked.connect(self.stop)
         self.control_panel.calibrate_clicked.connect(self.calibrate)
         self.control_panel.debug_clicked.connect(self._show_console)
         self.control_panel.selection_changed.connect(self._on_selection_changed)
