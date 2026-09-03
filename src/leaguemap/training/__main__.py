@@ -14,14 +14,25 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import shutil
 from pathlib import Path
+
+
+def local_work_dir() -> Path:
+    """Where heavy training artifacts (datasets, runs) go: a LOCAL disk.
+
+    On Windows the checkout may live on \\\\wsl.localhost, where reading 40k
+    small files per epoch over the 9P share adds hours; %USERPROFILE% is
+    always local NTFS. Elsewhere the checkout's data/ dir is already local."""
+    return Path.home() / ".leaguemap" if os.name == "nt" else Path("data")
+
 
 DEFAULT_REPO = "boboyes/leagueoflegends-minimap-detection"
 MODELS_DIR = "data/models/boboyes"
 DEFAULT_MODEL = f"{MODELS_DIR}/yolo11s-minimap.pt"
 BASE_MAP = "reference/DeeperLeague/assets/lolmap.png"
-SYNTH_DIR = "data/datasets/synthetic"
+SYNTH_DIR = str(local_work_dir() / "datasets" / "synthetic")
 # Validated by the 2026-07-17 retrain (40k imgs / 60 epochs): val mAP50 0.993,
 # real-frame parity with the published model, ~4h on an RTX 5070 Ti Laptop.
 DEFAULT_NUM_IMAGES = 40000
@@ -158,9 +169,43 @@ def _update(args) -> int:
     print(f"Generating {args.num} synthetic images for {len(current)} champions...")
     generate_dataset(SYNTH_DIR, args.num, current, base_path=args.base)
     print(f"Training (warm start from {base_weights})...")
-    best = train(Path(SYNTH_DIR) / "data.yaml", base_weights, epochs=args.epochs)
-    installed = _install_model(best, name=Path(args.model).name)
+    best = train(
+        Path(SYNTH_DIR) / "data.yaml",
+        base_weights,
+        out_dir=str(local_work_dir() / "runs"),
+        epochs=args.epochs,
+    )
     print(f"Retrained model -> {best}")
+
+    # Install criterion: the new model must be at least as good as the old one
+    # on the champions BOTH know (evaluated on clean old-style data), on top of
+    # covering the new ones.
+    from .evaluate import compare, should_install
+
+    print("Regression check: old vs new on shared champions...")
+    report = compare(
+        args.model, best, n_images=2000, base_path=args.base,
+        out_dir=str(local_work_dir() / "datasets" / "eval"),
+    )
+    for tag in ("old", "new"):
+        s = report[tag]
+        print(
+            f"  {tag:3s}: recall {s['recall']:.3f}  precision {s['precision']:.3f}  "
+            f"mean-loc-err {s['mean_loc_err']:.2f}px  (tp {s['tp']} fn {s['fn']} fp {s['fp']})"
+        )
+    if "new_on_exclusive" in report:
+        s = report["new_on_exclusive"]
+        print(f"  new-only champions {report['exclusive_champions']}: recall {s['recall']:.3f}  precision {s['precision']:.3f}")
+
+    if not should_install(report["old"], report["new"]) and not args.force:
+        print(
+            "\nNOT installed: the new model regressed vs the old one on shared champions.\n"
+            f"The candidate is kept at: {best}\n"
+            "Re-run with --force to install it anyway (or retrain with more images/epochs)."
+        )
+        return 1
+
+    installed = _install_model(best, name=Path(args.model).name)
     print(f"Installed as     -> {installed}")
     print("Start LeagueMap normally -- it will use the retrained model.")
     return 0
@@ -204,6 +249,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-retrain",
         action="store_true",
         help="if no published model covers the new champs, stop instead of training",
+    )
+    u.add_argument(
+        "--force",
+        action="store_true",
+        help="install the retrained model even if it regresses on shared champions",
     )
     return p
 

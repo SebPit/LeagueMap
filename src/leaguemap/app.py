@@ -43,6 +43,18 @@ CONFIG_FILE = Path("data/config.json")
 _MIN_VISIBLE_PX = 40
 
 
+def retrain_argv(python_exe) -> list[str]:
+    """Console-python argv for the model update/retrain pipeline.
+
+    The GUI runs under pythonw.exe (no console); the retrain must run under the
+    sibling python.exe so its progress is visible in a real console window.
+    (String surgery, not pathlib: a Windows path parsed on POSIX has no name.)"""
+    exe = str(python_exe)
+    if exe.lower().endswith("pythonw.exe"):
+        exe = exe[: -len("pythonw.exe")] + "python.exe"
+    return [exe, "-m", "leaguemap.training", "update"]
+
+
 def rect_is_visible(geom, screen_rects, min_px: int = _MIN_VISIBLE_PX) -> bool:
     """True if (x, y, w, h) overlaps some screen by at least min_px in both axes.
 
@@ -161,8 +173,10 @@ class LeagueMapApp:
         self.control_panel.selection_changed.connect(self._on_selection_changed)
         self.control_panel.heading_mode_changed.connect(self._on_heading_mode_changed)
         self.control_panel.model_changed.connect(self._on_model_changed)
+        self.control_panel.retrain_clicked.connect(self._on_retrain_clicked)
 
         self._icon_prefetch = getattr(icon_provider, "prefetch", None)
+        self._retrain_proc = None
         self._worker: PerceptionWorker | None = None
 
     # --- loop callbacks --------------------------------------------------
@@ -243,6 +257,34 @@ class LeagueMapApp:
         )
 
     # --- actions ---------------------------------------------------------
+    def _on_retrain_clicked(self) -> None:
+        """Run the update/retrain pipeline in its own console window."""
+        import os
+        import subprocess
+        import sys
+
+        from PySide6.QtWidgets import QMessageBox
+
+        if self._retrain_proc is not None and self._retrain_proc.poll() is None:
+            self._set_status("A retrain is already running — see its console window.")
+            return
+        answer = QMessageBox.question(
+            self.control_panel,
+            "Retrain model",
+            "Update the detector for the current patch?\n\n"
+            "If the newest published model covers every champion this just\n"
+            "downloads it (minutes). Otherwise it trains locally on your GPU —\n"
+            "that takes HOURS, so close League first and leave the PC alone.\n\n"
+            "It runs in a separate console window; this app can stay open, and\n"
+            "the finished model appears in the Model dropdown after a restart.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        flags = subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0
+        self._retrain_proc = subprocess.Popen(retrain_argv(sys.executable), creationflags=flags)
+        self._set_status("Retrain started in a separate console window…")
+        self.log.info("retrain launched: %s (pid %s)", retrain_argv(sys.executable), self._retrain_proc.pid)
+
     def _show_console(self) -> None:
         self.log_console.show()
         self.log_console.raise_()
@@ -357,7 +399,7 @@ class LeagueMapApp:
         if missing:
             self.log.info("model missing %d champion(s): %s", len(missing), missing)
             self.control_panel.update_note_ready.emit(
-                f"ℹ {len(missing)} new champion(s) not in model — run retrain.bat when an update is available"
+                f"ℹ {len(missing)} new champion(s) not in model — click Retrain… to update it"
             )
 
     def show(self) -> None:

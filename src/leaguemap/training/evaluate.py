@@ -60,6 +60,16 @@ def summarize(counts: dict) -> dict:
     }
 
 
+def should_install(old_stats, new_stats, *, tolerance: float = 0.03) -> bool:
+    """Install gate: the new model must hold the old one's shared-champion
+    quality (recall AND precision, within tolerance). Covering new champions
+    never excuses a regression on the champions both models know."""
+    return (
+        new_stats["recall"] >= old_stats["recall"] - tolerance
+        and new_stats["precision"] >= old_stats["precision"] - tolerance
+    )
+
+
 def load_samples(dataset_dir, class_list, img_size: int = 256):
     """(image_path, [(name, cx, cy)]) pairs from a generated dataset, both splits."""
     root = Path(dataset_dir)
@@ -101,11 +111,13 @@ def evaluate_model(model_path, samples, *, conf: float = 0.25, radius: float = 1
 
 
 def compare(old_model, new_model, *, n_images: int = 2000, base_path, out_dir="data/datasets/eval",
-            seed: int = 123, conf: float = 0.25, device=None) -> dict:
+            seed: int = 123, conf: float = 0.25, device=None, badge_prob: float = 0.0) -> dict:
     """Old vs new on shared champions, plus new model on its exclusive champions.
 
     The shared eval set contains only champions BOTH models know, so any gap
-    there is a genuine regression rather than a coverage difference.
+    there is a genuine regression rather than a coverage difference. It is
+    generated clean (badge_prob=0) by default: the regression check compares on
+    the kind of data the OLD model was trained for, per the install criterion.
     """
     from .champions import model_champion_keys
 
@@ -115,7 +127,7 @@ def compare(old_model, new_model, *, n_images: int = 2000, base_path, out_dir="d
     exclusive = [n for n in new_classes if n.lower() not in old_names]
 
     shared_dir = Path(out_dir) / "shared"
-    generate_dataset(shared_dir, n_images, shared, base_path=base_path, seed=seed)
+    generate_dataset(shared_dir, n_images, shared, base_path=base_path, seed=seed, badge_prob=badge_prob)
     samples = load_samples(shared_dir, shared)
     report = {
         "shared_champions": len(shared),

@@ -43,6 +43,7 @@ class ControlPanel(QWidget):
     selection_changed = Signal()
     heading_mode_changed = Signal()  # arrow-direction method toggled
     model_changed = Signal()  # user picked a different detector checkpoint
+    retrain_clicked = Signal()  # launch the model update/retrain pipeline
     update_note_ready = Signal(str)  # background model-currency check -> note
 
     def __init__(self, parent=None) -> None:
@@ -120,12 +121,21 @@ class ControlPanel(QWidget):
         scale_row.addWidget(self.scale_combo, 1)
         root.addLayout(scale_row)
 
-        # Detector checkpoint; repopulated from data/models at startup.
+        # Detector checkpoint; repopulated from data/models at startup. The
+        # Retrain button lives here because it produces/updates these checkpoints.
         model_row = QHBoxLayout()
         model_row.addWidget(QLabel("Model:"))
         self.model_combo = QComboBox()
         self.model_combo.currentIndexChanged.connect(self._emit_model_changed)
         model_row.addWidget(self.model_combo, 1)
+        self.retrain_btn = QPushButton("Retrain…")
+        self.retrain_btn.setToolTip(
+            "Update the detector for the current patch: pulls the newest published "
+            "model if it covers every champion, otherwise trains locally on your GPU "
+            "(takes hours — don't play League meanwhile)."
+        )
+        self.retrain_btn.clicked.connect(self.retrain_clicked)
+        model_row.addWidget(self.retrain_btn)
         root.addLayout(model_row)
 
         self.champ_box = QGroupBox("Track champions")

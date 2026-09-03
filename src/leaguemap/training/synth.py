@@ -82,7 +82,7 @@ def generate_sample(base, icons_by_key, class_index, *, rng, img_size=256, max_c
 
 
 def generate_dataset(out_dir, n_images, class_list, *, base_path, icon_size=64, seed=0,
-                     icons=None, val_fraction=0.1):
+                     icons=None, val_fraction=0.1, badge_prob=0.35):
     """Write n_images synthetic samples + labels + data.yaml to out_dir,
     split into disjoint train/val subsets so validation metrics mean something."""
     if n_images < 2:
@@ -120,7 +120,7 @@ def generate_dataset(out_dir, n_images, class_list, *, base_path, icon_size=64, 
 
     for i in range(n_images):
         split = "val" if i < n_val else "train"
-        img, labels = generate_sample(base, icons_by_key, class_index, rng=rng)
+        img, labels = generate_sample(base, icons_by_key, class_index, rng=rng, badge_prob=badge_prob)
         img.save(out / "images" / split / f"{i:06d}.jpg", quality=rng.randint(60, 95))
         (out / "labels" / split / f"{i:06d}.txt").write_text(
             "".join(f"{c} {x:.6f} {y:.6f} {w:.6f} {h:.6f}\n" for c, x, y, w, h in labels)
