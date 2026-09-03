@@ -20,19 +20,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .app_config import model_display_label
+
 _SCALE_VALUES = [0.0, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 _SCALE_LABELS = ["Auto", "100%", "125%", "150%", "175%", "200%", "250%"]
 
 # Heading-arrow method: internal value <-> dropdown label (order matters).
 _HEADING_VALUES = ["smoothed", "last2"]
 _HEADING_LABELS = ["Smoothed (recent path)", "Last 2 frames"]
-
-
-def _model_label(path: str) -> str:
-    """Short display label: path below data/models, .orig.pt marked as original."""
-    parts = path.replace("\\", "/").split("/")
-    label = "/".join(parts[parts.index("models") + 1 :]) if "models" in parts else parts[-1]
-    return label[: -len(".orig.pt")] + " (original)" if label.endswith(".orig.pt") else label
 
 
 class ControlPanel(QWidget):
@@ -43,7 +38,7 @@ class ControlPanel(QWidget):
     selection_changed = Signal()
     heading_mode_changed = Signal()  # arrow-direction method toggled
     model_changed = Signal()  # user picked a different detector checkpoint
-    retrain_clicked = Signal()  # launch the model update/retrain pipeline
+    training_clicked = Signal()  # open the Training dialog
     update_note_ready = Signal(str)  # background model-currency check -> note
 
     def __init__(self, parent=None) -> None:
@@ -128,14 +123,14 @@ class ControlPanel(QWidget):
         self.model_combo = QComboBox()
         self.model_combo.currentIndexChanged.connect(self._emit_model_changed)
         model_row.addWidget(self.model_combo, 1)
-        self.retrain_btn = QPushButton("Retrain…")
-        self.retrain_btn.setToolTip(
-            "Update the detector for the current patch: pulls the newest published "
-            "model if it covers every champion, otherwise trains locally on your GPU "
-            "(takes hours — don't play League meanwhile)."
+        self.training_btn = QPushButton("Training…")
+        self.training_btn.setToolTip(
+            "Make or retrain a detector model: choose a base model, name, and "
+            "parameters. Runs on your GPU (hours — don't play League meanwhile); "
+            "a retrained model becomes active only if it passes the regression gate."
         )
-        self.retrain_btn.clicked.connect(self.retrain_clicked)
-        model_row.addWidget(self.retrain_btn)
+        self.training_btn.clicked.connect(self.training_clicked)
+        model_row.addWidget(self.training_btn)
         root.addLayout(model_row)
 
         self.champ_box = QGroupBox("Track champions")
@@ -243,7 +238,7 @@ class ControlPanel(QWidget):
             self.model_combo.clear()
             self._model_values = [str(p) for p in paths]
             for p in self._model_values:
-                self.model_combo.addItem(_model_label(p))
+                self.model_combo.addItem(model_display_label(p))
             if current in self._model_values:
                 self.model_combo.setCurrentIndex(self._model_values.index(current))
         finally:

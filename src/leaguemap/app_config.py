@@ -18,6 +18,15 @@ DEFAULTS = {
 }
 
 
+def model_display_label(path: str) -> str:
+    """Short, human label for a model path: the part below data/models, with
+    .orig.pt backups marked '(original)'. Shared by the Model dropdown and the
+    Training dialog's base-model list so they render the same names."""
+    parts = path.replace("\\", "/").split("/")
+    label = "/".join(parts[parts.index("models") + 1:]) if "models" in parts else parts[-1]
+    return label[: -len(".orig.pt")] + " (original)" if label.endswith(".orig.pt") else label
+
+
 def available_models(models_root="data/models") -> list[str]:
     """Every switchable detector checkpoint on disk. Only *.pt files: YOLO's
     suffix check rejects anything else, so e.g. legacy *.pt.orig backups are

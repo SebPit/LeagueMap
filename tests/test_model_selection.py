@@ -165,13 +165,13 @@ def test_model_dropdown_selection_and_signal(qapp):
     assert fired
 
 
-def test_model_label_marks_orig_backup_as_original(qapp):
-    from leaguemap.control_panel import _model_label
+def test_model_label_marks_orig_backup_as_original():
+    from leaguemap.app_config import model_display_label
 
-    assert _model_label("data/models/boboyes/yolo11s-minimap.orig.pt") == (
+    assert model_display_label("data/models/boboyes/yolo11s-minimap.orig.pt") == (
         "boboyes/yolo11s-minimap (original)"
     )
-    assert _model_label("data/models/boboyes/yolo11s-minimap.pt") == "boboyes/yolo11s-minimap.pt"
+    assert model_display_label("data/models/boboyes/yolo11s-minimap.pt") == "boboyes/yolo11s-minimap.pt"
 
 
 # --- _install_model backup naming ------------------------------------------

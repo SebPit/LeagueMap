@@ -18,6 +18,8 @@ import os
 import shutil
 from pathlib import Path
 
+from . import DEFAULT_EPOCHS, DEFAULT_NUM_IMAGES, DEFAULT_PATIENCE  # shared, validated defaults
+
 
 def local_work_dir() -> Path:
     """Where heavy training artifacts (datasets, runs) go: a LOCAL disk.
@@ -33,10 +35,22 @@ MODELS_DIR = "data/models/boboyes"
 DEFAULT_MODEL = f"{MODELS_DIR}/yolo11s-minimap.pt"
 BASE_MAP = "reference/DeeperLeague/assets/lolmap.png"
 SYNTH_DIR = str(local_work_dir() / "datasets" / "synthetic")
-# Validated by the 2026-07-17 retrain (40k imgs / 60 epochs): val mAP50 0.993,
-# real-frame parity with the published model, ~4h on an RTX 5070 Ti Laptop.
-DEFAULT_NUM_IMAGES = 40000
-DEFAULT_EPOCHS = 60
+
+
+def _print_regression(report: dict) -> None:
+    """Print a compare() report's old/new (and exclusive) champion stats."""
+    for tag in ("old", "new"):
+        s = report[tag]
+        print(
+            f"  {tag:3s}: recall {s['recall']:.3f}  precision {s['precision']:.3f}  "
+            f"mean-loc-err {s['mean_loc_err']:.2f}px  (tp {s['tp']} fn {s['fn']} fp {s['fp']})"
+        )
+    if "new_on_exclusive" in report:
+        s = report["new_on_exclusive"]
+        print(
+            f"  new-only champions {report['exclusive_champions']}: "
+            f"recall {s['recall']:.3f}  precision {s['precision']:.3f}"
+        )
 
 
 def _coverage_report(model_path) -> list[str]:
@@ -187,15 +201,7 @@ def _update(args) -> int:
         args.model, best, n_images=2000, base_path=args.base,
         out_dir=str(local_work_dir() / "datasets" / "eval"),
     )
-    for tag in ("old", "new"):
-        s = report[tag]
-        print(
-            f"  {tag:3s}: recall {s['recall']:.3f}  precision {s['precision']:.3f}  "
-            f"mean-loc-err {s['mean_loc_err']:.2f}px  (tp {s['tp']} fn {s['fn']} fp {s['fp']})"
-        )
-    if "new_on_exclusive" in report:
-        s = report["new_on_exclusive"]
-        print(f"  new-only champions {report['exclusive_champions']}: recall {s['recall']:.3f}  precision {s['precision']:.3f}")
+    _print_regression(report)
 
     if not should_install(report["old"], report["new"]) and not args.force:
         print(
@@ -208,6 +214,76 @@ def _update(args) -> int:
     installed = _install_model(best, name=Path(args.model).name)
     print(f"Installed as     -> {installed}")
     print("Start LeagueMap normally -- it will use the retrained model.")
+    return 0
+
+
+def _make(args) -> int:
+    """Make/retrain a named model: generate -> warm-start train -> gate -> save.
+
+    Unlike `update` (which pull-shortcuts and always targets the default model),
+    `make` trains a model the user names, saves it under data/models/<name>/ so
+    it appears in the app's Model dropdown, and only sets it as the default when
+    it passes the regression gate (or --force)."""
+    from .champions import current_champion_keys
+    from .evaluate import compare, should_install
+    from .synth import generate_dataset
+    from .train import train
+
+    current = current_champion_keys()
+
+    base = args.weights
+    if base == "latest":
+        from huggingface_hub import hf_hub_download
+
+        print("Fetching the latest published model to warm-start from…")
+        base = hf_hub_download(
+            args.repo, Path(DEFAULT_MODEL).name, local_dir="data/models/boboyes_latest"
+        )
+
+    # Let generate_dataset's own default badge probability stand unless disabled.
+    badge_kw = {"badge_prob": 0.0} if args.no_badges else {}
+    synth = local_work_dir() / "datasets" / f"synth_{args.name}"
+    print(f"Generating {args.num} synthetic images for {len(current)} champions (badges={not args.no_badges})…")
+    generate_dataset(str(synth), args.num, current, base_path=args.base_map, **badge_kw)
+
+    print(f"Training '{args.name}' (warm start from {base}, {args.epochs} epochs, patience {args.patience})…")
+    best = train(
+        Path(synth) / "data.yaml",
+        base,
+        out_dir=str(local_work_dir() / "runs" / args.name),
+        epochs=args.epochs,
+        patience=args.patience,
+    )
+
+    # Save under data/models/<name>/ so the app's Model dropdown lists it.
+    dest = Path("data/models") / args.name / "weights" / "best.pt"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(best, dest)
+    print(f"Saved new model -> {dest}")
+
+    # Regression gate: no worse than the base (= the warm-start weights) on the
+    # champions both models know. With --set-default this base may differ from
+    # the default it overwrites, so the gate means "no worse than what it trained
+    # from" — deliberate, since that base is the best comparison we generated.
+    print("Regression check: base vs new on shared champions…")
+    report = compare(
+        base, dest, n_images=2000, base_path=args.base_map,
+        out_dir=str(local_work_dir() / "datasets" / "eval"),
+    )
+    _print_regression(report)
+    passed = should_install(report["old"], report["new"])
+    print("Gate:", "PASS" if passed else "FAIL")
+
+    if args.set_default:
+        if passed or args.force:
+            installed = _install_model(dest, name=Path(DEFAULT_MODEL).name)
+            print(f"Set as active model -> {installed}")
+        else:
+            print("NOT set as active: the new model regressed on shared champions (use --force to override).")
+            print(f"It is still available in the Model dropdown as '{args.name}'.")
+            return 1
+    else:
+        print(f"Done. Pick '{args.name}' in the Model dropdown to use it.")
     return 0
 
 
@@ -255,6 +331,18 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="install the retrained model even if it regresses on shared champions",
     )
+
+    m = sub.add_parser("make", help="make/retrain a NAMED model with custom parameters")
+    m.add_argument("--name", required=True, help="output model name (saved to data/models/<name>/)")
+    m.add_argument("--weights", default=DEFAULT_MODEL, help="base model to warm-start from, or 'latest'")
+    m.add_argument("--repo", default=DEFAULT_REPO)
+    m.add_argument("-n", "--num", type=int, default=DEFAULT_NUM_IMAGES)
+    m.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
+    m.add_argument("--patience", type=int, default=DEFAULT_PATIENCE)
+    m.add_argument("--no-badges", action="store_true", help="disable level-badge augmentation")
+    m.add_argument("--base-map", default=BASE_MAP)
+    m.add_argument("--set-default", action="store_true", help="make it the app's active model if the gate passes")
+    m.add_argument("--force", action="store_true", help="set as default even if it regresses on shared champions")
     return p
 
 
@@ -306,6 +394,8 @@ def main(argv=None) -> int:
         return 0
     if args.cmd == "update":
         return _update(args)
+    if args.cmd == "make":
+        return _make(args)
     return 1
 
 

@@ -1,28 +1,16 @@
-"""The in-app Retrain button: signal wiring, the console-python argv it runs,
-and the install gate that guards a retrained model."""
-from leaguemap.app import retrain_argv
+"""The in-app Training button: signal wiring and the install gate that guards a
+retrained model."""
 from leaguemap.training.evaluate import should_install
 
 
-def test_retrain_button_emits_signal(qapp):
+def test_training_button_emits_signal(qapp):
     from leaguemap.control_panel import ControlPanel
 
     panel = ControlPanel()
     fired = []
-    panel.retrain_clicked.connect(lambda: fired.append(True))
-    panel.retrain_btn.click()
+    panel.training_clicked.connect(lambda: fired.append(True))
+    panel.training_btn.click()
     assert fired
-
-
-def test_retrain_argv_swaps_pythonw_for_console_python():
-    argv = retrain_argv(r"C:\Users\x\.leaguemap\venv\Scripts\pythonw.exe")
-    assert argv[0] == r"C:\Users\x\.leaguemap\venv\Scripts\python.exe"
-    assert argv[1:] == ["-m", "leaguemap.training", "update"]
-
-
-def test_retrain_argv_keeps_console_python():
-    argv = retrain_argv("/usr/bin/python3")
-    assert argv[0] == "/usr/bin/python3"
 
 
 def _stats(recall, precision):
