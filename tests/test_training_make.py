@@ -121,3 +121,54 @@ def test_make_set_default_blocked_when_independent_test_fails(tmp_path, monkeypa
     rc = main(["make", "--name", "c", "--set-default"])
     assert rc == 1
     assert default.read_bytes() == b"OLD"
+
+
+def _fake_hf(monkeypatch, recorded):
+    """Record where huggingface_hub is asked to download (and write a file there)."""
+    hub = types.ModuleType("huggingface_hub")
+
+    def _dl(repo, filename, *, local_dir, **kw):
+        recorded.append(Path(local_dir).resolve())
+        out = Path(local_dir) / filename
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"UPSTREAM")
+        return str(out)
+
+    hub.hf_hub_download = _dl
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+
+
+def test_make_latest_downloads_to_local_disk_not_the_checkout(tmp_path, monkeypatch):
+    """On Windows the checkout is \\\\wsl.localhost, where huggingface_hub's file
+    lock (msvcrt.locking) fails with EINVAL — so downloads must go to local_work_dir()."""
+    import leaguemap.training.__main__ as cli
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    monkeypatch.chdir(checkout)
+    work = tmp_path / "localdisk"
+    monkeypatch.setattr(cli, "local_work_dir", lambda: work)
+    calls, recorded = {}, []
+    _install_fakes(monkeypatch, tmp_path, calls)
+    _fake_hf(monkeypatch, recorded)
+
+    assert cli.main(["make", "--name", "x", "--weights", "latest"]) == 0
+    assert recorded and all(work.resolve() in d.parents or d == work.resolve() for d in recorded)
+    assert Path(calls["train"]["weights"]).read_bytes() == b"UPSTREAM"
+
+
+def test_pull_downloads_locally_then_copies_into_models_dir(tmp_path, monkeypatch):
+    import leaguemap.training.__main__ as cli
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    monkeypatch.chdir(checkout)
+    work = tmp_path / "localdisk"
+    monkeypatch.setattr(cli, "local_work_dir", lambda: work)
+    monkeypatch.setattr(cli, "_coverage_report", lambda p: [])
+    recorded = []
+    _fake_hf(monkeypatch, recorded)
+
+    assert cli.main(["pull", "--files", "yolo11s-minimap.pt"]) == 0
+    assert all(work.resolve() in d.parents or d == work.resolve() for d in recorded)
+    assert (checkout / "data" / "models" / "boboyes" / "yolo11s-minimap.pt").read_bytes() == b"UPSTREAM"

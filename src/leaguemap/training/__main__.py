@@ -37,6 +37,23 @@ BASE_MAP = "reference/DeeperLeague/assets/lolmap.png"
 SYNTH_DIR = str(local_work_dir() / "datasets" / "synthetic")
 
 
+def _hf_fetch(repo: str, filename: str, dest_dir=None) -> Path:
+    """Download `filename` from HF into local_work_dir(), optionally copying it to dest_dir.
+
+    huggingface_hub file-locks inside local_dir, and on Windows msvcrt.locking
+    fails (EINVAL) on the \\\\wsl.localhost share the checkout lives on — so the
+    download itself must land on local disk; only the finished file is copied over."""
+    from huggingface_hub import hf_hub_download
+
+    path = Path(hf_hub_download(repo, filename, local_dir=str(local_work_dir() / "hf" / repo)))
+    if dest_dir is None:
+        return path
+    dest = Path(dest_dir) / filename
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, dest)
+    return dest
+
+
 def _print_regression(report: dict) -> None:
     """Print a compare() report's old/new (and exclusive) champion stats."""
     for tag in ("old", "new"):
@@ -53,7 +70,7 @@ def _print_regression(report: dict) -> None:
         )
 
 
-def _quality_gates(new_model, base_model, current, base_map) -> tuple[bool, bool]:
+def _quality_gates(run, new_model, base_model, current, base_map) -> tuple[bool, bool]:
     """Both post-training checks, printed. Returns (sane, regression_ok):
 
     - sane: absolute quality on a fresh, held-out, badged test set (does the new
@@ -62,6 +79,9 @@ def _quality_gates(new_model, base_model, current, base_map) -> tuple[bool, bool
       old-style data.
     A model should be installed only when BOTH hold (or the user forces)."""
     from .evaluate import compare, independent_test, is_sane, should_install
+
+    run.track(local_work_dir() / "datasets" / "test")
+    run.track(local_work_dir() / "datasets" / "eval")
 
     print("Independent test (held-out, badged, unseen during training)...")
     test = independent_test(
@@ -120,8 +140,6 @@ def _install_model(src, name=None) -> Path:
 
 def _pull(args) -> int:
     """Download the newest published model(s) from the public HF repo. Never trains."""
-    from huggingface_hub import hf_hub_download
-
     dest = Path(args.dest)
     dest.mkdir(parents=True, exist_ok=True)
 
@@ -135,7 +153,7 @@ def _pull(args) -> int:
     pulled: list[Path] = []
     for fname in files:
         try:
-            path = hf_hub_download(args.repo, fname, local_dir=str(dest))
+            path = _hf_fetch(args.repo, fname, dest)
             pulled.append(Path(path))
             print(f"  [ok]   {fname} -> {path}")
         except Exception as exc:
@@ -163,9 +181,7 @@ def _pull(args) -> int:
     return 0
 
 
-def _update(args) -> int:
-    from huggingface_hub import hf_hub_download
-
+def _update(args, run) -> int:
     from .champions import current_champion_keys, missing_champions, model_champion_keys
     from .pipeline import decide_action
     from .synth import generate_dataset
@@ -181,11 +197,7 @@ def _update(args) -> int:
     up = None
     up_missing = None
     try:
-        up = hf_hub_download(
-            args.repo,
-            Path(args.model).name,
-            local_dir="data/models/boboyes_latest",
-        )
+        up = _hf_fetch(args.repo, Path(args.model).name)
         up_missing = missing_champions(current, model_champion_keys(up))
     except Exception as exc:
         print("Upstream check failed (continuing to local retrain):", exc)
@@ -214,8 +226,11 @@ def _update(args) -> int:
         base_weights = up
 
     print(f"Generating {args.num} synthetic images for {len(current)} champions...")
+    run.track(SYNTH_DIR)
     generate_dataset(SYNTH_DIR, args.num, current, base_path=args.base)
     print(f"Training (warm start from {base_weights})...")
+    # Claimed only now: until training starts it may hold the previous candidate.
+    run.track(local_work_dir() / "runs" / "minimap")
     best = train(
         Path(SYNTH_DIR) / "data.yaml",
         base_weights,
@@ -227,7 +242,7 @@ def _update(args) -> int:
     # Install criteria: the new model must make sense on its own (independent
     # test) AND be no worse than the old one on the champions both know, on top
     # of covering the new ones.
-    sane, regression_ok = _quality_gates(best, args.model, current, args.base)
+    sane, regression_ok = _quality_gates(run, best, args.model, current, args.base)
     if not (sane and regression_ok) and not args.force:
         reason = "failed the independent-test sanity floor" if not sane else "regressed vs the old model"
         print(
@@ -243,7 +258,7 @@ def _update(args) -> int:
     return 0
 
 
-def _make(args) -> int:
+def _make(args, run) -> int:
     """Make/retrain a named model: generate -> warm-start train -> gate -> save.
 
     Unlike `update` (which pull-shortcuts and always targets the default model),
@@ -258,16 +273,16 @@ def _make(args) -> int:
 
     base = args.weights
     if base == "latest":
-        from huggingface_hub import hf_hub_download
-
         print("Fetching the latest published model to warm-start from…")
-        base = hf_hub_download(
-            args.repo, Path(DEFAULT_MODEL).name, local_dir="data/models/boboyes_latest"
-        )
+        base = _hf_fetch(args.repo, Path(DEFAULT_MODEL).name)
 
     # Let generate_dataset's own default badge probability stand unless disabled.
     badge_kw = {"badge_prob": 0.0} if args.no_badges else {}
-    synth = local_work_dir() / "datasets" / f"synth_{args.name}"
+    synth = run.track(local_work_dir() / "datasets" / f"synth_{args.name}")
+    run.track(local_work_dir() / "runs" / args.name)
+    # Saved before the quality gates run; an unchecked model mustn't linger in
+    # the dropdown — but never delete a model this run didn't create.
+    run.track(Path("data/models") / args.name, only_if_new=True)
     print(f"Generating {args.num} synthetic images for {len(current)} champions (badges={not args.no_badges})…")
     generate_dataset(str(synth), args.num, current, base_path=args.base_map, **badge_kw)
 
@@ -291,7 +306,7 @@ def _make(args) -> int:
     # base on the champions both know. With --set-default this base may differ
     # from the default it overwrites, so the regression gate means "no worse than
     # what it trained from" — deliberate, since that base is our best comparison.
-    sane, regression_ok = _quality_gates(dest, base, current, args.base_map)
+    sane, regression_ok = _quality_gates(run, dest, base, current, args.base_map)
 
     if args.set_default:
         if (sane and regression_ok) or args.force:
@@ -412,10 +427,14 @@ def main(argv=None) -> int:
                 f"precision {s['precision']:.3f}  (tp {s['tp']} fn {s['fn']} fp {s['fp']})"
             )
         return 0
-    if args.cmd == "update":
-        return _update(args)
-    if args.cmd == "make":
-        return _make(args)
+    if args.cmd in ("update", "make"):
+        from .scratch import scratch_run, sweep
+
+        # A console closed mid-run (or a killed process) never got to clean up.
+        if removed := sweep(local_work_dir()):
+            print(f"Removed {len(removed)} leftover temporary path(s) from an interrupted run.")
+        with scratch_run(local_work_dir()) as run:
+            return (_update if args.cmd == "update" else _make)(args, run)
     return 1
 
 
