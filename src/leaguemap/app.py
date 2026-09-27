@@ -19,6 +19,7 @@ import threading
 import time
 from pathlib import Path
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
@@ -227,6 +228,13 @@ class LeagueMapApp:
         self._icon_prefetch = getattr(icon_provider, "prefetch", None)
         self._retrain_proc = None
         self._worker: PerceptionWorker | None = None
+        # A training console closed mid-run can't clean up after itself; watch
+        # the child and sweep its temporary data once it's gone (and now, for
+        # anything left by runs that died while the app was closed).
+        self._retrain_watch = QTimer(self.control_panel)
+        self._retrain_watch.setInterval(2000)
+        self._retrain_watch.timeout.connect(self._check_training_proc)
+        self._sweep_training_scratch()
 
     # --- loop callbacks --------------------------------------------------
     def _on_roster(self, roster) -> None:
@@ -337,8 +345,33 @@ class LeagueMapApp:
         flags = subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0
         argv = training_make_argv(sys.executable, opts)
         self._retrain_proc = subprocess.Popen(argv, creationflags=flags, cwd=checkout, env=env)
+        self._retrain_watch.start()
         self._set_status(f"Training '{opts['name']}' started in a separate console window…")
         self.log.info("training launched: %s (pid %s, cwd %s)", argv, self._retrain_proc.pid, checkout)
+
+    def _check_training_proc(self) -> None:
+        if self._retrain_proc is None or self._retrain_proc.poll() is None:
+            return
+        self._retrain_watch.stop()
+        self.log.info("training process exited (code %s)", self._retrain_proc.returncode)
+        self._sweep_training_scratch()
+
+    def _sweep_training_scratch(self) -> None:
+        """Delete temp data of interrupted training runs, off the GUI thread
+        (a 40k-image dataset takes a while)."""
+
+        def _sweep():
+            try:
+                from .training.__main__ import local_work_dir
+                from .training.scratch import sweep
+
+                if removed := sweep(local_work_dir()):
+                    self.log.info("removed temporary data of an interrupted training run: %s",
+                                  [str(p) for p in removed])
+            except Exception:
+                self.log.exception("training scratch cleanup failed")
+
+        threading.Thread(target=_sweep, daemon=True).start()
 
     def _show_console(self) -> None:
         self.log_console.show()

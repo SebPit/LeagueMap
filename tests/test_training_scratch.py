@@ -1,0 +1,165 @@
+"""Interrupted training runs must not leave their temporary data behind."""
+import json
+import os
+import sys
+from pathlib import Path
+
+import psutil
+import pytest
+
+from leaguemap.training.scratch import JOURNAL_DIR, scratch_run, sweep
+
+
+def _mk(p: Path) -> Path:
+    p.mkdir(parents=True)
+    (p / "img.png").write_bytes(b"x")
+    return p
+
+
+def test_exception_deletes_tracked_paths_only(tmp_path):
+    keep = _mk(tmp_path / "keep")
+    with pytest.raises(KeyboardInterrupt):
+        with scratch_run(tmp_path / "work") as run:
+            synth = _mk(run.track(tmp_path / "synth"))
+            raise KeyboardInterrupt
+    assert not synth.exists()
+    assert keep.exists()
+    assert not list((tmp_path / "work" / JOURNAL_DIR).glob("*.json"))
+
+
+def test_normal_finish_keeps_outputs_and_drops_journal(tmp_path):
+    with scratch_run(tmp_path / "work") as run:
+        synth = _mk(run.track(tmp_path / "synth"))
+    assert synth.exists()
+    assert not list((tmp_path / "work" / JOURNAL_DIR).glob("*.json"))
+
+
+def test_only_if_new_leaves_preexisting_path_alone(tmp_path):
+    existing = _mk(tmp_path / "models" / "mine")
+    with pytest.raises(RuntimeError):
+        with scratch_run(tmp_path / "work") as run:
+            run.track(existing, only_if_new=True)
+            raise RuntimeError
+    assert existing.exists()
+
+
+def _journal(work: Path, pid: int, create_time: float, paths) -> Path:
+    j = work / JOURNAL_DIR / f"{pid}-1.json"
+    j.parent.mkdir(parents=True, exist_ok=True)
+    j.write_text(json.dumps({"pid": pid, "create_time": create_time, "paths": [str(p) for p in paths]}))
+    return j
+
+
+def _dead_pid() -> int:
+    pid = 999_999
+    while psutil.pid_exists(pid):
+        pid += 1
+    return pid
+
+
+def test_sweep_cleans_runs_whose_process_is_gone(tmp_path):
+    """Console closed / process killed: no in-process cleanup ran."""
+    work = tmp_path / "work"
+    synth = _mk(tmp_path / "synth")
+    j = _journal(work, _dead_pid(), 123.0, [synth])
+    assert sweep(work) == [synth.resolve()] or not synth.exists()
+    assert not synth.exists() and not j.exists()
+
+
+def test_sweep_leaves_live_runs_alone(tmp_path):
+    work = tmp_path / "work"
+    synth = _mk(tmp_path / "synth")
+    me = psutil.Process(os.getpid())
+    j = _journal(work, me.pid, me.create_time(), [synth])
+    assert sweep(work) == []
+    assert synth.exists() and j.exists()
+
+
+def test_sweep_treats_reused_pid_as_dead(tmp_path):
+    """Windows recycles PIDs: same pid, different start time = a different process."""
+    work = tmp_path / "work"
+    synth = _mk(tmp_path / "synth")
+    _journal(work, os.getpid(), 1.0, [synth])
+    sweep(work)
+    assert not synth.exists()
+
+
+def test_sweep_keeps_journal_when_deletion_fails(tmp_path, monkeypatch):
+    import leaguemap.training.scratch as scratch
+
+    work = tmp_path / "work"
+    synth = _mk(tmp_path / "synth")
+    j = _journal(work, _dead_pid(), 0.0, [synth])
+    monkeypatch.setattr(scratch, "_remove", lambda p: False)  # e.g. file still locked
+    sweep(work)
+    assert j.exists()  # retried by the next sweep
+
+
+# --- through the CLI ------------------------------------------------------
+
+def _cli(tmp_path, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_training_make import _install_fakes
+
+    import leaguemap.training.__main__ as cli
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    monkeypatch.chdir(checkout)
+    work = tmp_path / "localdisk"
+    monkeypatch.setattr(cli, "local_work_dir", lambda: work)
+    calls = {}
+    _install_fakes(monkeypatch, tmp_path, calls)
+    return cli, checkout, work
+
+
+def test_make_interrupted_during_training_removes_its_temp_data(tmp_path, monkeypatch):
+    cli, checkout, work = _cli(tmp_path, monkeypatch)
+    run_dir = work / "runs" / "x"
+
+    def _train(data, weights, *, out_dir, **kw):
+        assert Path(out_dir) == run_dir
+        _mk(Path(out_dir) / "weights")
+        raise KeyboardInterrupt  # user hit Ctrl+C mid-epoch
+
+    monkeypatch.setattr(sys.modules["leaguemap.training.train"], "train", _train)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["make", "--name", "x"])
+    assert not (work / "datasets" / "synth_x").exists()
+    assert not run_dir.exists()
+    assert not (checkout / "data" / "models" / "x").exists()
+
+
+def test_make_sweeps_leftovers_of_a_killed_run_first(tmp_path, monkeypatch):
+    cli, checkout, work = _cli(tmp_path, monkeypatch)
+    stale = _mk(work / "datasets" / "synth_old")
+    _journal(work, _dead_pid(), 0.0, [stale])
+    assert cli.main(["make", "--name", "x"]) == 0
+    assert not stale.exists()
+    # a finished run keeps its outputs
+    assert (checkout / "data" / "models" / "x" / "weights" / "best.pt").exists()
+
+
+def test_app_sweeps_when_the_training_console_is_closed(tmp_path, monkeypatch, qapp):
+    """The app outlives a closed training console, so it does the cleanup."""
+    import time
+    import types
+
+    import leaguemap.training.__main__ as cli
+
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_game_lifecycle import _make_app
+
+    work = tmp_path / "localdisk"
+    monkeypatch.setattr(cli, "local_work_dir", lambda: work)
+    app = _make_app(tmp_path, monkeypatch)
+
+    synth = _mk(work / "datasets" / "synth_x")
+    _journal(work, _dead_pid(), 0.0, [synth])
+    app._retrain_proc = types.SimpleNamespace(poll=lambda: 0xC000013A, returncode=0xC000013A)
+    app._check_training_proc()
+
+    deadline = time.monotonic() + 5
+    while synth.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not synth.exists()
