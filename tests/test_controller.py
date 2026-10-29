@@ -88,9 +88,11 @@ def test_set_geometry_forces_engine_rebuild():
     c = make_controller(reader=lambda: (300.0, roster), frames=4, on_roster=lambda r: roster_calls.append(r))
     c.tick()
     assert len(roster_calls) == 1
+    first = c._engine
     c.set_geometry(MinimapGeometry(CORNERS))  # recalibrated
     c.tick()
     assert len(roster_calls) == 2  # engine rebuilt with the new geometry
+    assert c._engine is not first
 
 
 def test_controller_fires_game_ended_once_after_game_disappears():
@@ -112,11 +114,14 @@ def test_controller_fires_game_ended_once_after_game_disappears():
     assert len(ended) == 1  # fired exactly once, after the debounce
 
 
-def _roster(keys):
+def _roster(keys, lobby=""):
+    """Five CHAOS enemies then five ORDER allies; `lobby` varies the summoner names."""
     from leaguemap.gamestate import PlayerEntry, Roster
 
-    players = [PlayerEntry(k, k, "CHAOS", f"E{i}") for i, k in enumerate(keys[:5])]
-    players += [PlayerEntry(k, k, "ORDER", f"A{i}", is_active=(i == 0)) for i, k in enumerate(keys[5:])]
+    players = [PlayerEntry(k, k, "CHAOS", f"{lobby}E{i}") for i, k in enumerate(keys[:5])]
+    players += [
+        PlayerEntry(k, k, "ORDER", f"{lobby}A{i}", is_active=(i == 0)) for i, k in enumerate(keys[5:])
+    ]
     return Roster(players=tuple(players), active_team="ORDER")
 
 
@@ -191,5 +196,177 @@ def test_controller_does_not_rebuild_engine_for_same_game():
         reader=lambda: (300.0, roster), frames=3, on_roster=lambda r: roster_calls.append(r)
     )
     c.tick()
+    engine = c._engine
     c.tick()
     assert len(roster_calls) == 1  # engine/roster set up only once per game
+    assert c._engine is engine
+
+
+# --- game identity: the players, not their champions --------------------------
+# Viego's possession swaps his rawChampionName to the possessed champion's
+# mid-game. Keyed on champion keys, every possession looked like a new game and
+# wiped all last-known positions (seen every ~10 s in a real game log).
+
+LOBBY = ["Viego", "Ahri", "Lux", "Jinx", "Thresh", "Yone", "Darius", "Ezreal", "Leona", "Garen"]
+# Viego (enemy jungler) killed our Yone and wears him: same players, new champion.
+POSSESSED = ["Yone"] + LOBBY[1:]
+
+
+class ScriptedDetector:
+    """Sees Ahri (an enemy) only on the frames scripted True; records every roster mask."""
+
+    def __init__(self, sees):
+        self._sees = list(sees)
+        self.masks = []
+
+    def detect(self, image, allowed_keys=None):
+        self.masks.append(set(allowed_keys) if allowed_keys is not None else None)
+        seen = self._sees.pop(0) if self._sees else False
+        return [RawDetection("Ahri", (128.0, 128.0), 0.9)] if seen else []
+
+
+def _scripted_controller(seq, detector, game_end_ticks=8):
+    """A controller fed `seq` (None = no game this tick); returns it + its outputs."""
+    it = iter(seq)
+    out = {"ws": [], "roster": []}
+    c = Controller(
+        detector=detector,
+        geometry=MinimapGeometry(CORNERS),
+        gamestate_reader=lambda: next(it, None),
+        capture_factory=lambda g: ImageCaptureSource([FRAME] * 40),
+        on_world_state=lambda ws, tracked, _max_age: out["ws"].append((ws, set(tracked))),
+        on_roster=out["roster"].append,
+        game_end_ticks=game_end_ticks,
+    )
+    return c, out
+
+
+def test_viego_possession_keeps_engine_and_last_known_positions():
+    before, during = _roster(LOBBY), _roster(POSSESSED)
+    det = ScriptedDetector(sees=[True, False])  # Ahri seen, then gone into fog
+    c, out = _scripted_controller([(100.0, before), (105.0, during)], det)
+
+    c.tick()
+    engine = c._engine
+    c.tick()
+
+    assert c._engine is engine  # no rebuild, the StateManager is the same
+    ws, tracked = out["ws"][-1]
+    ahri = ws.sightings["ENEMY:Ahri"]  # survived the champion swap
+    assert ahri.is_live is False
+    assert ahri.last_seen_gametime == pytest.approx(100.0)
+    assert ahri.age_seconds == pytest.approx(5.0)
+    assert out["roster"] == [before, during]  # the UI still hears about the swap
+    assert det.masks[-1] == set(POSSESSED)  # the detector looks for the new champion
+    assert "Viego" not in det.masks[-1]
+    assert c.tracked_keys == tracked == {
+        "ENEMY:Yone", "ENEMY:Ahri", "ENEMY:Lux", "ENEMY:Jinx", "ENEMY:Thresh"
+    }
+
+
+def test_viego_possession_round_trip_never_rebuilds():
+    seq = [(100.0, _roster(LOBBY)), (105.0, _roster(POSSESSED)), (110.0, _roster(LOBBY))]
+    det = ScriptedDetector(sees=[True])
+    c, out = _scripted_controller(seq, det)
+
+    c.tick()
+    engine = c._engine
+    c.tick()
+    c.tick()
+
+    assert c._engine is engine
+    assert len(out["roster"]) == 3  # one refresh per swap
+    assert "ENEMY:Ahri" in out["ws"][-1][0].sightings
+    assert det.masks == [set(LOBBY), set(POSSESSED), set(LOBBY)]  # Viego is back
+    assert "ENEMY:Viego" in c.tracked_keys
+
+
+def test_different_players_rebuild_engine():
+    other_game = _roster(LOBBY, lobby="next-")  # same champions, different people
+    seq = [(100.0, _roster(LOBBY)), (30.0, other_game)]
+    c, out = _scripted_controller(seq, ScriptedDetector(sees=[True, False]))
+
+    c.tick()
+    engine = c._engine
+    c.tick()
+
+    assert c._engine is not engine
+    assert "ENEMY:Ahri" not in out["ws"][-1][0].sightings  # fresh game, fresh state
+    assert out["roster"] == [_roster(LOBBY), other_game]
+
+
+def test_same_players_after_game_end_rebuild_engine():
+    roster = _roster(LOBBY)
+    seq = [(100.0, roster)] + [None] * 5 + [(20.0, roster)]  # game over, then requeued together
+    c, out = _scripted_controller(seq, ScriptedDetector(sees=[True, False]), game_end_ticks=5)
+
+    c.tick()
+    engine = c._engine
+    for _ in seq[1:]:
+        c.tick()
+
+    assert c._engine is not None and c._engine is not engine
+    assert len(out["roster"]) == 2
+    assert "ENEMY:Ahri" not in out["ws"][-1][0].sightings
+
+
+def test_set_detector_forces_engine_rebuild_with_the_new_model():
+    roster = _roster(LOBBY)
+    c, out = _scripted_controller([(100.0, roster), (101.0, roster)], ScriptedDetector(sees=[]))
+
+    c.tick()
+    first = c._engine
+    new_model = ScriptedDetector(sees=[True])
+    c.set_detector(new_model)
+    c.tick()
+
+    assert c._engine is not first
+    assert c._engine.detector is new_model
+    assert len(out["roster"]) == 2
+    assert new_model.masks == [set(LOBBY)]
+
+
+# --- game identity ignores the players' order ---------------------------------
+# The Live Client API reorders allPlayers within a game (the active player is
+# listed first while loading, and two players once swapped places 23 minutes
+# in for one poll). The same ten players in another order are the same game.
+
+
+def _reordered(roster, order):
+    """The same roster with its players listed in `order` (indices into it)."""
+    from leaguemap.gamestate import Roster
+
+    return Roster(players=tuple(roster.players[i] for i in order), active_team=roster.active_team)
+
+
+def test_players_of_ignores_order_but_counts_duplicates():
+    from leaguemap.controller import players_of
+    from leaguemap.gamestate import PlayerEntry, Roster
+
+    roster = _roster(LOBBY)
+    assert players_of(_reordered(roster, [5, 0, 1, 2, 3, 4, 6, 7, 8, 9])) == players_of(roster)
+    # A sorted tuple, not a set: two players with no name are still two players.
+    one, two = (
+        Roster(players=tuple(PlayerEntry(k, k, "CHAOS", "") for k in keys), active_team="ORDER")
+        for keys in (["Ahri"], ["Ahri", "Lux"])
+    )
+    assert players_of(one) != players_of(two)
+
+
+def test_reordered_players_keep_engine_and_last_known_positions():
+    lobby = _roster(LOBBY)
+    active_first = _reordered(lobby, [5, 0, 1, 2, 3, 4, 6, 7, 8, 9])  # as while loading
+    det = ScriptedDetector(sees=[True])  # Ahri seen, then gone into fog
+    seq = [(100.0, active_first), (105.0, lobby), (110.0, active_first)]
+    c, out = _scripted_controller(seq, det)
+
+    c.tick()
+    engine = c._engine
+    c.tick()
+    c.tick()
+
+    assert c._engine is engine  # no rebuild, the StateManager is the same
+    ahri = out["ws"][-1][0].sightings["ENEMY:Ahri"]  # survived both reorders
+    assert ahri.is_live is False
+    assert ahri.last_seen_gametime == pytest.approx(100.0)
+    assert out["roster"] == [active_first, lobby, active_first]  # the UI follows each order

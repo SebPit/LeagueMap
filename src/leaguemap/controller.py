@@ -4,11 +4,23 @@ Reads the 2999 clock + roster; on a new game it builds the perception engine
 (live capture for the calibrated rect + detector + geometry) and defaults the
 tracked set to the enemies; then steps the engine and pushes the WorldState out
 via callbacks. Qt-, game-, and screen-free so it stays fully testable.
+
+A game is identified by its players, not their champions: Viego's possession
+changes his rawChampionName mid-game, and treating that as a new game would
+wipe every last-known position each time he possesses someone.
 """
 from __future__ import annotations
 
 from .engine import PerceptionEngine
 from .gamestate import unit_key
+
+
+def players_of(roster) -> tuple[tuple[str, str], ...]:
+    """The game's identity: (team, summoner_name) of every player, order-insensitive.
+
+    The API reorders allPlayers mid-game, so the pairs are sorted; a sorted tuple
+    rather than a set, so players with the same (e.g. empty) name still count."""
+    return tuple(sorted((p.team, p.summoner_name) for p in roster.players))
 
 
 class Controller:
@@ -35,6 +47,7 @@ class Controller:
         self.game_end_ticks = game_end_ticks         # consecutive no-game ticks before reset
 
         self._engine: PerceptionEngine | None = None
+        self._players: tuple[tuple[str, str], ...] | None = None  # the current game
         self._roster_keys: tuple[str, ...] | None = None
         self.tracked_keys: set[str] = set()
         self.max_age = 60.0
@@ -44,7 +57,7 @@ class Controller:
     def set_geometry(self, geometry) -> None:
         """Apply a (re)calibration; the engine rebuilds on the next tick."""
         self.geometry = geometry
-        self._roster_keys = None  # force rebuild with the new geometry
+        self._players = None  # force rebuild with the new geometry
 
     def set_detector(self, detector) -> None:
         """Swap the detection model; the engine rebuilds on the next tick.
@@ -52,7 +65,7 @@ class Controller:
         Safe to call from another thread: the attribute swap is atomic and the
         worker only picks the new detector up at its next engine (re)build."""
         self.detector = detector
-        self._roster_keys = None
+        self._players = None
 
     def tick(self) -> None:
         if self.geometry is None:
@@ -65,7 +78,8 @@ class Controller:
             if self._in_game and self._missing_ticks >= self.game_end_ticks:
                 self._in_game = False
                 self._engine = None
-                self._roster_keys = None  # force a fresh rebuild + roster refresh next game
+                self._players = None  # force a fresh rebuild + roster refresh next game
+                self._roster_keys = None
                 self.on_game_ended()
             return
 
@@ -73,14 +87,20 @@ class Controller:
         self._in_game = True
         game_time, roster = data
         keys = tuple(p.champion_key for p in roster.players)
-        if keys != self._roster_keys or self._engine is None:  # new game / not yet built
+        players = players_of(roster)
+        if players != self._players or self._engine is None:  # new game / not yet built
             # Build the engine BEFORE committing state, so a failed build (e.g.
-            # capture init) doesn't leave _roster_keys set with a None engine.
+            # capture init) doesn't mark the game as set up with no engine.
             capture = self.capture_factory(self.geometry)
             self._engine = PerceptionEngine(capture, self.detector, self.geometry)
-            self._roster_keys = keys
-            self.tracked_keys = {unit_key("ENEMY", p.champion_key) for p in roster.enemies()}
-            self.on_roster(roster)
+            self._players = players
+            self._adopt_roster(roster, keys)
+        elif keys != self._roster_keys:
+            # Same players, other champions (a Viego possession starting or
+            # ending) or just listed in another order. Keep the engine so
+            # positions and timers survive; only the detector's roster mask, the
+            # tracked set and the UI follow the swap.
+            self._adopt_roster(roster, keys)
 
         if self.capture_gate is not None and not self.capture_gate():
             return  # roster updated, but don't capture (e.g. League not in front)
@@ -88,6 +108,12 @@ class Controller:
         dead_keys = {
             unit_key(roster.label_of(p), p.champion_key) for p in roster.players if p.is_dead
         }
-        ws = self._engine.step(game_time, roster_keys=set(self._roster_keys), dead_keys=dead_keys)
+        ws = self._engine.step(game_time, roster_keys=set(keys), dead_keys=dead_keys)
         if ws is not None:
             self.on_world_state(ws, self.tracked_keys, self.max_age)
+
+    def _adopt_roster(self, roster, keys: tuple[str, ...]) -> None:
+        """Make this roster's champions current: roster mask, default tracking, UI."""
+        self._roster_keys = keys
+        self.tracked_keys = {unit_key("ENEMY", p.champion_key) for p in roster.enemies()}
+        self.on_roster(roster)

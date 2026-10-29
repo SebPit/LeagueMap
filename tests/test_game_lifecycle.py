@@ -1,8 +1,11 @@
 """Cross-game lifecycle: the map window exists only while a game is on, the
-tracked ROLES carry over to whoever fills them next game, and the map window's
-placement (position, maximized, fullscreen) survives restarts."""
+tracked ROLES carry over to whoever fills them next game, a mid-game champion
+swap (Viego's possession) is not a new game, and the map window's placement
+(position, maximized, fullscreen) survives restarts."""
+import gc
 import json
 
+import pytest
 from PySide6.QtWidgets import QWidget
 
 from leaguemap.app import apply_placement, window_placement
@@ -30,24 +33,84 @@ GAME2 = _roster(
     ["Garen", "Sett", "Zed", "Jinx", "Thresh"],
     ["Gwen", "Corki", "Heimerdinger", "Ahri", "Lux"],
 )
+# The same players before and during the enemy Viego's possession of our Ahri:
+# the API reports him as Ahri until it ends.
+VIEGO_GAME = _roster(
+    ["Amumu", "Viego", "Sivir", "Vladimir", "Kled"],
+    ["Gwen", "Corki", "Heimerdinger", "Ahri", "Lux"],
+)
+VIEGO_POSSESSING = _roster(
+    ["Amumu", "Ahri", "Sivir", "Vladimir", "Kled"],
+    ["Gwen", "Corki", "Heimerdinger", "Ahri", "Lux"],
+)
 
 
-def _make_app(tmp_path, monkeypatch, cfg=None, model_path=None):
+@pytest.fixture(autouse=True)
+def free_apps_after_each_test():
+    """Free each test's app (its widgets sit in reference cycles) right away.
+
+    Left for pytest's final garbage collection, a pile of abandoned apps'
+    widgets can crash the interpreter there (a segfault inside PySide6, after
+    every test passed); freed one test at a time they never do."""
+    yield
+    gc.collect()
+
+
+class FakeAnnouncer:
+    """Stands in for VoiceAnnouncer: records what the app asks of the voice and
+    never touches a real speech engine (tests also run on Windows)."""
+
+    def __init__(self, available=True):
+        self._available = available
+        self.availability_checks = 0
+        self.spoken = []  # (text, key, force)
+        self.is_enabled = True
+        self.volume = None
+        self.stops = 0
+        self.engine_resets = 0
+
+    def available(self):
+        self.availability_checks += 1
+        return self._available
+
+    def set_enabled(self, enabled):
+        self.is_enabled = enabled
+
+    def set_volume(self, percent):
+        self.volume = percent
+
+    def announce(self, text, key=None, force=False):
+        self.spoken.append((text, key, force))
+
+    def stop(self):
+        self.stops += 1
+
+    def reset_engine(self):
+        self.engine_resets += 1
+
+
+def _make_app(tmp_path, monkeypatch, cfg=None, model_path=None, announcer=None):
     import leaguemap.app as app_mod
 
     monkeypatch.setattr(app_mod, "LOG_FILE", tmp_path / "leaguemap.log")
     monkeypatch.setattr(app_mod, "CONFIG_FILE", tmp_path / "config.json")
     if cfg:
         (tmp_path / "config.json").write_text(json.dumps(cfg))
-    app = app_mod.LeagueMapApp(
-        detector=object(),
-        geometry=None,
-        gamestate_reader=lambda: None,
-        capture_factory=lambda geom: None,
-        league_running=lambda: False,
-        calibration_path=tmp_path / "minimap.json",
-        model_path=model_path,
-    )
+    with monkeypatch.context() as m:
+        # No startup sweep: it would scan the real checkout's data/, and its
+        # daemon thread, still running when a short pytest run exits, can hang
+        # or crash PySide6's shutdown. Later calls use the real sweep again.
+        m.setattr(app_mod.LeagueMapApp, "_sweep_training_scratch", lambda self: None)
+        app = app_mod.LeagueMapApp(
+            detector=object(),
+            geometry=None,
+            gamestate_reader=lambda: None,
+            capture_factory=lambda geom: None,
+            league_running=lambda: False,
+            calibration_path=tmp_path / "minimap.json",
+            model_path=model_path,
+            announcer=announcer if announcer is not None else FakeAnnouncer(),
+        )
     monkeypatch.setattr(app, "start", lambda: None)  # no worker thread in tests
     return app
 
@@ -85,6 +148,51 @@ def test_tracked_roles_carry_to_the_next_games_roster(qapp, tmp_path, monkeypatc
     app._on_roster(GAME2)
     # same ROLES, this game's champions
     assert app.control_panel.selected_champions() == {"ENEMY:Sett", "ENEMY:Zed"}
+
+
+def test_champion_swap_keeps_an_empty_selection(qapp, tmp_path, monkeypatch):
+    # The user hid everyone; Viego's possession must not bring them all back.
+    app = _make_app(tmp_path, monkeypatch)
+    app._on_roster(VIEGO_GAME)
+    for key in app.control_panel.selected_champions():
+        app.control_panel.set_champion_checked(key, False)
+
+    app._on_roster(VIEGO_POSSESSING)
+    assert app.control_panel.selected_champions() == set()
+
+
+def test_champion_swap_moves_each_players_checkbox_to_his_new_champion(
+    qapp, tmp_path, monkeypatch
+):
+    app = _make_app(tmp_path, monkeypatch, cfg={"tracked_roles": ["ENEMY:JUNGLE"]})
+    app._on_roster(VIEGO_GAME)
+    app.control_panel.set_champion_checked("ALLY:Lux", True)
+    assert app.control_panel.selected_champions() == {"ENEMY:Viego", "ALLY:Lux"}
+
+    app._on_roster(VIEGO_POSSESSING)
+    assert app.control_panel.selected_champions() == {"ENEMY:Ahri", "ALLY:Lux"}
+    app._on_roster(VIEGO_GAME)  # possession over
+    assert app.control_panel.selected_champions() == {"ENEMY:Viego", "ALLY:Lux"}
+
+
+def test_champion_swap_leaves_a_hidden_map_hidden(qapp, tmp_path, monkeypatch):
+    app = _make_app(tmp_path, monkeypatch)
+    app.show()
+    app._on_roster(VIEGO_GAME)
+    app.map_window.hide()  # the user closed the map mid-game
+    app._on_roster(VIEGO_POSSESSING)
+    assert not app.map_window.isVisible()
+
+
+def test_same_players_after_a_game_end_are_a_new_game(qapp, tmp_path, monkeypatch):
+    app = _make_app(tmp_path, monkeypatch, cfg={"tracked_roles": ["ENEMY:JUNGLE"]})
+    app.show()
+    app._on_roster(VIEGO_GAME)
+    app.control_panel.set_champion_checked("ALLY:Lux", True)
+    app._on_game_ended()
+    app._on_roster(VIEGO_GAME)  # a rematch: the roles decide, and the map reopens
+    assert app.map_window.isVisible()
+    assert app.control_panel.selected_champions() == {"ENEMY:Viego", "ALLY:Lux"}
 
 
 def test_window_placement_roundtrip_normal(qapp):

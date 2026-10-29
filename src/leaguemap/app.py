@@ -8,6 +8,8 @@ Behaviour:
 - A ~10 Hz perception loop runs continuously; each tick reads the 2999 clock +
   roster, captures the minimap, detects + maps, and updates the map window. It
   no-ops cleanly until calibrated and in a game.
+- Each world state also feeds the voice callouts (callouts.py decides what is
+  worth saying, voice.py says it), configured from the control panel.
 
 `build_live_app` is the real Windows app; `build_dev_app` swaps in a recorded
 frame + fake game so the whole thing runs anywhere.
@@ -27,13 +29,15 @@ from . import window_locator
 from .worker import PerceptionWorker
 from .app_config import available_models, load_config, save_config
 from .calibration import MinimapGeometry
+from .callouts import CalloutEngine, CalloutSettings
 from .control_panel import ControlPanel
-from .controller import Controller
-from .gamestate import PlayerEntry, Roster
+from .controller import Controller, players_of
+from .gamestate import PlayerEntry, Roster, unit_key
 from .icons import ChampionIcons
 from .log_console import LogConsole
 from .logsetup import get_logger, setup_logging
 from .map_window import MapWindow
+from .voice import SAMPLE_LINE, VoiceAnnouncer
 
 DEFAULT_CALIBRATION = Path("data/calibration/minimap.json")
 LOG_FILE = Path("data/leaguemap.log")
@@ -121,6 +125,21 @@ def rect_is_visible(geom, screen_rects, min_px: int = _MIN_VISIBLE_PX) -> bool:
     return False
 
 
+def callout_settings(voice: dict) -> CalloutSettings:
+    """The callout rules' settings from ControlPanel.voice_settings()."""
+    return CalloutSettings(
+        roles=frozenset(voice["roles"]),
+        hidden_seconds=float(voice["hidden_seconds"]),
+        cutoff_minutes=float(voice["cutoff_minutes"]),
+    )
+
+
+def game_clock(seconds: float) -> str:
+    """Game time as the in-game clock shows it, e.g. 95.1 -> '1:35'."""
+    m, s = divmod(int(seconds), 60)
+    return f"{m}:{s:02d}"
+
+
 def make_icon_provider(icons: ChampionIcons):
     """GUI-safe champion_key -> QPixmap provider that NEVER blocks on network.
 
@@ -169,6 +188,7 @@ class LeagueMapApp:
         calibration_path=DEFAULT_CALIBRATION,
         debug: bool = False,
         model_path: str | None = None,
+        announcer=None,
     ) -> None:
         self.calibration_path = Path(calibration_path)
         self._model_path = str(model_path) if model_path else None
@@ -187,6 +207,11 @@ class LeagueMapApp:
         self._league_running = league_running or window_locator.league_running
         self._capture_gate = capture_gate
         self._last_ws_at = 0.0
+        self._roster = None    # the current game's roster, and
+        self._players = None   # its players: same players + new champions = a swap
+        # Speaks the callouts; creates its speech engine lazily (needs the
+        # QApplication, which exists by now). Tests inject a fake.
+        self.announcer = announcer if announcer is not None else VoiceAnnouncer()
 
         # Snapshot the model's classes once now (before the loop runs) so the
         # update check never touches the live model during inference.
@@ -213,6 +238,22 @@ class LeagueMapApp:
         self.map_window.set_heading_mode(self.control_panel.heading_mode())
         QApplication.instance().aboutToQuit.connect(self._shutdown)
 
+        # Voice callouts. Settings go through the panel first so the rules and
+        # the voice use the values its controls hold (clamped to their ranges).
+        self.control_panel.set_voice_settings(
+            enabled=self._cfg["voice_enabled"],
+            roles=self._cfg["voice_roles"],
+            hidden_seconds=self._cfg["voice_hidden_seconds"],
+            cutoff_minutes=self._cfg["voice_cutoff_minutes"],
+            volume=self._cfg["voice_volume"],
+        )
+        voice = self.control_panel.voice_settings()
+        self.callouts = CalloutEngine(callout_settings(voice))
+        self.announcer.set_enabled(voice["enabled"])
+        self.announcer.set_volume(voice["volume"])
+        if not self.announcer.available():  # logs why (once)
+            self.control_panel.set_voice_available(False)
+
         models = available_models()
         if self._model_path and self._model_path not in models:
             models.insert(0, self._model_path)
@@ -224,6 +265,8 @@ class LeagueMapApp:
         self.control_panel.heading_mode_changed.connect(self._on_heading_mode_changed)
         self.control_panel.model_changed.connect(self._on_model_changed)
         self.control_panel.training_clicked.connect(self._on_training_clicked)
+        self.control_panel.voice_settings_changed.connect(self._on_voice_settings_changed)
+        self.control_panel.voice_test_clicked.connect(self._on_voice_test_clicked)
 
         self._icon_prefetch = getattr(icon_provider, "prefetch", None)
         self._retrain_proc = None
@@ -238,13 +281,46 @@ class LeagueMapApp:
 
     # --- loop callbacks --------------------------------------------------
     def _on_roster(self, roster) -> None:
-        if not self.map_window.isVisible():
-            self.map_window.show()  # a game is on — bring the map back
-        self.control_panel.set_roster(roster, self._cfg.get("tracked_roles"))
-        self.log.info("game roster loaded: %s", [p.champion_key for p in roster.players])
+        # Every roster change, a swap included: the callouts follow each player
+        # across his champions, so a swap is neither a new appearance nor a reset.
+        self.callouts.set_roster(roster)
+        players = players_of(roster)
+        if players == self._players and self.control_panel.has_roster():
+            self._on_champion_swap(roster)
+        else:
+            if not self.map_window.isVisible():
+                self.map_window.show()  # a game is on — bring the map back
+            self.control_panel.set_roster(roster, self._cfg.get("tracked_roles"))
+            self.log.info("game roster loaded: %s", [p.champion_key for p in roster.players])
+            # A fresh speech engine per game: winrt binds the Windows default audio
+            # output when the engine is created, and the user may have switched since.
+            self.announcer.reset_engine()
+        self._roster, self._players = roster, players
         if self._icon_prefetch:  # warm icon cache off the GUI thread
             keys = [p.champion_key for p in roster.players]
             threading.Thread(target=self._icon_prefetch, args=(keys,), daemon=True).start()
+
+    def _on_champion_swap(self, roster) -> None:
+        """Same players, other champions (Viego's possession), or the same roster
+        again (the Controller rebuilt its engine for a recalibration or a model
+        switch): not a new game.
+
+        Each player keeps his checkbox state under his new champion (re-deriving
+        it from the remembered roles would lose an all-unchecked selection and
+        picks of players without a role), and a map the user closed stays closed."""
+        old, picked = self._roster, self.control_panel.selected_champions()
+        kept = {
+            (p.team, p.summoner_name)
+            for p in old.players
+            if unit_key(old.label_of(p), p.champion_key) in picked
+        }
+        checked = {
+            unit_key(roster.label_of(p), p.champion_key)
+            for p in roster.players
+            if (p.team, p.summoner_name) in kept
+        }
+        self.control_panel.set_roster(roster, checked=checked)
+        self.log.info("roster updated mid-game: %s", [p.champion_key for p in roster.players])
 
     def _on_selection_changed(self) -> None:
         # Remember which *roles* are tracked so they carry to the next game.
@@ -284,11 +360,31 @@ class LeagueMapApp:
         self._cfg["heading_mode"] = mode
         self.map_window.set_heading_mode(mode)
 
+    def _on_voice_settings_changed(self) -> None:
+        voice = self.control_panel.voice_settings()
+        self._cfg.update(
+            voice_enabled=voice["enabled"],
+            voice_roles=voice["roles"],
+            voice_hidden_seconds=voice["hidden_seconds"],
+            voice_cutoff_minutes=voice["cutoff_minutes"],
+            voice_volume=voice["volume"],
+        )
+        self.callouts.set_settings(callout_settings(voice))  # keeps what it knows
+        self.announcer.set_enabled(voice["enabled"])
+        self.announcer.set_volume(voice["volume"])
+
+    def _on_voice_test_clicked(self) -> None:
+        # force: the user asked to hear it, even with callouts switched off.
+        self.announcer.announce(SAMPLE_LINE, key="test", force=True)
+
     def _on_game_ended(self) -> None:
         """Game ended/left — reset to a clean waiting state, ready for the next game."""
         self.map_window.clear()
         self.map_window.hide()  # no game, no map; _on_roster reopens it
         self.control_panel.clear_roster()
+        self.callouts.reset()
+        self.announcer.stop()  # a line still queued is about the old game
+        self._roster = self._players = None
         self._last_ws_at = 0.0
         self._set_status("Waiting for a game…")
         self.log.info("game ended — reset to waiting state")
@@ -315,6 +411,9 @@ class LeagueMapApp:
         self.log.debug(
             "tick t=%.0fs sightings=%d live=%d tracked=%d", ws.game_time, len(ws.sightings), live, len(chosen)
         )
+        for c in self.callouts.update(ws):
+            self.log.info("callout at %s: %s", game_clock(c.game_time), c.text)
+            self.announcer.announce(c.text, key=c.role)  # newer news on him replaces queued
 
     # --- actions ---------------------------------------------------------
     def _on_training_clicked(self) -> None:
@@ -420,6 +519,7 @@ class LeagueMapApp:
 
     def _shutdown(self) -> None:
         self.stop()
+        self.announcer.stop()
         self._save_config()
 
     def _place_windows(self) -> None:
@@ -457,6 +557,7 @@ class LeagueMapApp:
     def _save_config(self) -> None:
         pg = self.control_panel.geometry()
         mg, map_state = window_placement(self.map_window)
+        voice = self.control_panel.voice_settings()
         save_config(
             CONFIG_FILE,
             {
@@ -470,6 +571,11 @@ class LeagueMapApp:
                 "display_scale": self.control_panel.display_scale(),
                 "heading_mode": self.control_panel.heading_mode(),
                 "model_path": self._model_path,
+                "voice_enabled": voice["enabled"],
+                "voice_roles": voice["roles"],
+                "voice_hidden_seconds": voice["hidden_seconds"],
+                "voice_cutoff_minutes": voice["cutoff_minutes"],
+                "voice_volume": voice["volume"],
             },
         )
         self.log.info("config saved")

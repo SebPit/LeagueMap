@@ -1,6 +1,7 @@
 """Persisted UI config: slider settings + window geometry, kept between runs."""
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
@@ -15,6 +16,12 @@ DEFAULTS = {
     "display_scale": 0.0, # 0 = auto (devicePixelRatio); else override e.g. 1.25
     "heading_mode": "smoothed",  # missing-champion arrow: "smoothed" | "last2"
     "model_path": None,   # detector chosen in the dropdown; None = built-in default
+    # Spoken callouts during laning (see callouts.py / voice.py).
+    "voice_enabled": True,       # master switch
+    "voice_roles": ["JUNGLE"],   # enemy roles to announce (callouts.ROLES)
+    "voice_hidden_seconds": 12,  # jungler off the map this long = a new appearance
+    "voice_cutoff_minutes": 15,  # silent after this game time; 0 = never stop
+    "voice_volume": 80,          # percent
 }
 
 
@@ -40,14 +47,16 @@ def available_models(models_root="data/models") -> list[str]:
 
 
 def load_config(path) -> dict:
+    """The saved config over DEFAULTS: keys an older file lacks get defaults.
+    A deep copy, so the app editing a list value can never change DEFAULTS."""
     p = Path(path)
     if not p.exists():
-        return dict(DEFAULTS)
+        return copy.deepcopy(DEFAULTS)
     try:
         data = json.loads(p.read_text())
     except Exception:
-        return dict(DEFAULTS)
-    return {**DEFAULTS, **{k: data[k] for k in DEFAULTS if k in data}}
+        return copy.deepcopy(DEFAULTS)
+    return copy.deepcopy({**DEFAULTS, **{k: data[k] for k in DEFAULTS if k in data}})
 
 
 def save_config(path, cfg: dict) -> None:

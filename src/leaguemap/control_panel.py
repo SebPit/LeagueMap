@@ -1,26 +1,33 @@
 """The control-panel window (PySide6): track selection + settings + actions.
 
 Populated from the live roster: a checkbox per champion (enemies checked by
-default), plus expiry/update-rate sliders and Start/Stop/Calibrate. Exposes a
-small plain-Python API (selected_champions, max_age, update_hz) so its logic is
-testable offscreen.
+default), plus expiry/update-rate sliders, Calibrate, and the voice-callout
+settings. Exposes a small plain-Python API (selected_champions, max_age,
+update_hz, voice_settings) so its logic is testable offscreen.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
     QCheckBox,
     QComboBox,
+    QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSlider,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from .app_config import model_display_label
+from .app_config import DEFAULTS, model_display_label
+from .callouts import ROLES
 
 # Running-state dot: green while capturing, amber while idle-waiting, grey off.
 DOT_COLORS = {"tracking": "#3fb950", "waiting": "#d29922", "off": "#8b949e"}
@@ -43,6 +50,63 @@ _SCALE_LABELS = ["Auto", "100%", "125%", "150%", "175%", "200%", "250%"]
 _HEADING_VALUES = ["smoothed", "last2"]
 _HEADING_LABELS = ["Smoothed (recent path)", "Last 2 frames"]
 
+# Voice-callout role checkboxes: short labels so all five fit the narrow panel.
+_VOICE_ROLE_LABELS = {
+    "JUNGLE": "Jungler", "MIDDLE": "Mid", "TOP": "Top", "BOTTOM": "Bot", "UTILITY": "Support",
+}
+_NO_VOICE_NOTE = "No speech engine found on this PC — voice callouts are off."
+
+# Controls that take a mouse-wheel notch as a change of their value. Only these:
+# QScrollBar is a slider too, and the scroll area's own must keep the wheel.
+_WHEEL_GRABBERS = (QComboBox, QAbstractSpinBox, QSlider)
+
+
+class _VerticalScrollArea(QScrollArea):
+    """Frameless, vertical-only scrolling: never narrower than its content (plus
+    a scrollbar), so nothing is cut off sideways, but as short as you like."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        if self.widget() is not None:
+            bar = self.verticalScrollBar().sizeHint().width()
+            hint.setWidth(self.widget().minimumSizeHint().width() + bar)
+        return hint
+
+    def event(self, e: QEvent) -> bool:
+        if e.type() == QEvent.LayoutRequest:  # the content was re-laid out (e.g. roster)
+            self.updateGeometry()  # so the window re-reads the minimum width above
+        return super().event(e)
+
+    # The wheel scrolls the panel. Scrolling slides combos, spin boxes and sliders
+    # under a still cursor, and each would take the wheel and change its setting
+    # (switch the model, turn the volume down), so one takes it only once clicked.
+    def setWidget(self, w: QWidget) -> None:
+        super().setWidget(w)
+        for c in w.findChildren(QWidget):
+            if isinstance(c, _WHEEL_GRABBERS):
+                c.setFocusPolicy(Qt.StrongFocus)  # not WheelFocus: the wheel mustn't focus it
+                c.installEventFilter(self)
+
+    def eventFilter(self, obj, e: QEvent) -> bool:
+        if e.type() == QEvent.Wheel and isinstance(obj, _WHEEL_GRABBERS) and not obj.hasFocus():
+            e.ignore()  # so Qt hands it on up to this scroll area
+            return True
+        return super().eventFilter(obj, e)
+
+    def wheelEvent(self, e) -> None:
+        super().wheelEvent(e)
+        # Scrolling moves on from a clicked control, or it would grab the wheel
+        # as soon as it slides under the cursor.
+        focused = QApplication.focusWidget()
+        if isinstance(focused, _WHEEL_GRABBERS) and self.widget().isAncestorOf(focused):
+            focused.clearFocus()
+
 
 class ControlPanel(QWidget):
     calibrate_clicked = Signal()
@@ -52,6 +116,8 @@ class ControlPanel(QWidget):
     model_changed = Signal()  # user picked a different detector checkpoint
     training_clicked = Signal()  # open the Training dialog
     update_note_ready = Signal(str)  # background model-currency check -> note
+    voice_settings_changed = Signal()  # the user changed a voice-callout setting
+    voice_test_clicked = Signal()  # speak a sample line now
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -60,10 +126,15 @@ class ControlPanel(QWidget):
         self._roster = None
         self._model_values: list[str] = []
         self._populating_models = False
+        self._setting_voice = False
         self._build()
 
     def _build(self) -> None:
-        root = QVBoxLayout(self)
+        # Everything lives in a scroll area: with a full roster and the voice box
+        # the content is ~850 px tall, more than a 1366x768 screen or a 1080p
+        # laptop at 150% has room for, and Qt won't shrink a window below it.
+        content = QWidget()
+        root = QVBoxLayout(content)
 
         # Running indicator: a colored dot + the status text. The perception
         # worker auto-runs and self-idles, so the dot (not a Start/Stop button)
@@ -149,10 +220,100 @@ class ControlPanel(QWidget):
         model_row.addWidget(self.training_btn)
         root.addLayout(model_row)
 
+        root.addWidget(self._build_voice_box())
+
         self.champ_box = QGroupBox("Track champions")
         self.champ_layout = QVBoxLayout(self.champ_box)
         root.addWidget(self.champ_box)
         root.addStretch(1)
+
+        scroll = _VerticalScrollArea()
+        scroll.setWidget(content)
+        outer = QVBoxLayout(self)
+        # Styles give a window wider margins than a child widget: move the
+        # window's onto the content so it sits exactly where it used to.
+        root.setContentsMargins(outer.contentsMargins())
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+
+    def _build_voice_box(self) -> QGroupBox:
+        """Spoken callouts during laning: who to announce, when, and how loud."""
+        self.voice_box = QGroupBox("Voice callouts")
+        box = QVBoxLayout(self.voice_box)
+
+        self.voice_check = QCheckBox("Speak when enemies are spotted")
+        box.addWidget(self.voice_check)
+
+        roles = QGridLayout()  # 3 per row: one row of five doesn't fit the panel
+        self.voice_role_checks: dict[str, QCheckBox] = {}
+        for i, role in enumerate(ROLES):
+            cb = QCheckBox(_VOICE_ROLE_LABELS[role])
+            self.voice_role_checks[role] = cb
+            roles.addWidget(cb, i // 3, i % 3)
+        self.voice_role_checks["JUNGLE"].setToolTip(
+            "When the enemy jungler appears on the minimap after being off it a while."
+        )
+        for role in ROLES[1:]:
+            self.voice_role_checks[role].setToolTip(
+                "When this enemy laner is first seen outside his own lane (a roam)."
+            )
+        box.addLayout(roles)
+
+        self.voice_hidden_spin = QSpinBox()
+        self.voice_hidden_spin.setRange(5, 30)
+        self.voice_hidden_spin.setSuffix(" s")
+        self.voice_hidden_spin.setToolTip(
+            "The jungler is announced again only after he was off the minimap this long."
+        )
+        box.addLayout(self._voice_row("Off map at least:", self.voice_hidden_spin))
+
+        self.voice_cutoff_spin = QSpinBox()
+        self.voice_cutoff_spin.setRange(0, 60)
+        self.voice_cutoff_spin.setSuffix(" min")
+        self.voice_cutoff_spin.setSpecialValueText("never")  # 0 = talk all game
+        self.voice_cutoff_spin.setToolTip("Stop the callouts at this game time (end of laning).")
+        box.addLayout(self._voice_row("Quiet after:", self.voice_cutoff_spin))
+
+        volume_row = QHBoxLayout()
+        volume_row.addWidget(QLabel("Volume:"))
+        self.voice_volume = QSlider(Qt.Horizontal)
+        self.voice_volume.setRange(0, 100)
+        volume_row.addWidget(self.voice_volume, 1)
+        self.voice_test_btn = QPushButton("Test")
+        self.voice_test_btn.setToolTip("Speak a sample callout now.")
+        self.voice_test_btn.clicked.connect(self.voice_test_clicked)
+        volume_row.addWidget(self.voice_test_btn)
+        box.addLayout(volume_row)
+
+        # Only shown when this PC can't speak (no Windows speech engine).
+        self.voice_note = QLabel("")
+        self.voice_note.setStyleSheet("color: #b9a44a; font-size: 10px;")
+        self.voice_note.setWordWrap(True)
+        self.voice_note.setVisible(False)
+        box.addWidget(self.voice_note)
+
+        self.set_voice_settings(
+            enabled=DEFAULTS["voice_enabled"],
+            roles=DEFAULTS["voice_roles"],
+            hidden_seconds=DEFAULTS["voice_hidden_seconds"],
+            cutoff_minutes=DEFAULTS["voice_cutoff_minutes"],
+            volume=DEFAULTS["voice_volume"],
+        )
+        self.voice_check.toggled.connect(self._emit_voice_settings_changed)
+        for cb in self.voice_role_checks.values():
+            cb.toggled.connect(self._emit_voice_settings_changed)
+        self.voice_hidden_spin.valueChanged.connect(self._emit_voice_settings_changed)
+        self.voice_cutoff_spin.valueChanged.connect(self._emit_voice_settings_changed)
+        self.voice_volume.valueChanged.connect(self._emit_voice_settings_changed)
+        return self.voice_box
+
+    @staticmethod
+    def _voice_row(label: str, spin: QSpinBox) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.addWidget(QLabel(label))
+        row.addWidget(spin)
+        row.addStretch(1)
+        return row
 
     # --- API -------------------------------------------------------------
     def set_status(self, text: str) -> None:
@@ -163,7 +324,9 @@ class ControlPanel(QWidget):
         self.update_note.setText(text)
         self.update_note.setVisible(bool(text))
 
-    def set_roster(self, roster, tracked_roles=None) -> None:
+    def set_roster(self, roster, tracked_roles=None, checked=None) -> None:
+        """One checkbox per player, checked by the remembered roles, or exactly
+        the unit keys in `checked` (a mid-game champion swap keeps the picks)."""
         from .gamestate import unit_key
         from .tracking import default_tracked_keys
 
@@ -172,7 +335,8 @@ class ControlPanel(QWidget):
         self._checks.clear()
         self._roster = roster
 
-        checked = default_tracked_keys(roster, tracked_roles or [])
+        if checked is None:
+            checked = default_tracked_keys(roster, tracked_roles or [])
         # enemies first, then allies, ordered by role then champion
         players = sorted(
             roster.players,
@@ -264,6 +428,47 @@ class ControlPanel(QWidget):
     def selected_model(self) -> str | None:
         i = self.model_combo.currentIndex()
         return self._model_values[i] if 0 <= i < len(self._model_values) else None
+
+    def _emit_voice_settings_changed(self, *_args) -> None:
+        if not self._setting_voice:
+            self.voice_settings_changed.emit()
+
+    def voice_settings(self) -> dict:
+        return {
+            "enabled": self.voice_check.isChecked(),
+            "roles": sorted(r for r, cb in self.voice_role_checks.items() if cb.isChecked()),
+            "hidden_seconds": self.voice_hidden_spin.value(),
+            "cutoff_minutes": self.voice_cutoff_spin.value(),
+            "volume": self.voice_volume.value(),
+        }
+
+    def set_voice_settings(
+        self, *, enabled: bool, roles, hidden_seconds, cutoff_minutes, volume
+    ) -> None:
+        """Show saved settings without firing voice_settings_changed. Values
+        outside a control's range are clamped; unknown roles are ignored."""
+        roles = set(roles)
+        self._setting_voice = True
+        try:
+            self.voice_check.setChecked(bool(enabled))
+            for role, cb in self.voice_role_checks.items():
+                cb.setChecked(role in roles)
+            self.voice_hidden_spin.setValue(round(float(hidden_seconds)))
+            self.voice_cutoff_spin.setValue(round(float(cutoff_minutes)))
+            self.voice_volume.setValue(round(float(volume)))
+        finally:
+            self._setting_voice = False
+
+    def set_voice_available(self, available: bool, note: str = "") -> None:
+        """Grey out the voice controls (keeping their values) when this PC has no
+        speech engine, with a short note saying why."""
+        for w in (
+            self.voice_check, *self.voice_role_checks.values(), self.voice_hidden_spin,
+            self.voice_cutoff_spin, self.voice_volume, self.voice_test_btn,
+        ):
+            w.setEnabled(available)
+        self.voice_note.setText("" if available else (note or _NO_VOICE_NOTE))
+        self.voice_note.setVisible(not available)
 
     def display_scale(self) -> float:
         return _SCALE_VALUES[self.scale_combo.currentIndex()]
