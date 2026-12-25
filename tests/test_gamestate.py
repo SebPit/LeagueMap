@@ -10,7 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from leaguemap.gamestate import champion_key_from_raw, parse_game_time, parse_roster
+from leaguemap.gamestate import (
+    champion_key_from_raw,
+    fetch_allgamedata,
+    make_client,
+    parse_game_time,
+    parse_roster,
+)
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -242,3 +248,22 @@ def test_smite_holder_with_a_real_position_keeps_it_beside_a_smite_jungler():
 def test_blank_smite_holder_is_not_jungle_when_a_teammate_already_is():
     data = _team_game(("CHAOS", "Kayle", "", SMITE), ("CHAOS", "LeeSin", "JUNGLE", IGNITE))
     assert _positions(data) == [("Kayle", ""), ("LeeSin", "JUNGLE")]
+
+
+def test_game_api_request_never_goes_to_a_proxy(monkeypatch):
+    # The API is on this machine: a proxy would look for it on its own.
+    import socket
+
+    import httpx
+
+    for name in ("no_proxy", "NO_PROXY", "https_proxy", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    with socket.create_server(("127.0.0.1", 0)) as proxy, socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))  # a port nobody listens on
+        monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{proxy.getsockname()[1]}")
+        client = make_client(f"https://127.0.0.1:{unused.getsockname()[1]}", timeout=0.5)
+        with pytest.raises(httpx.HTTPError):
+            fetch_allgamedata(client)
+        proxy.setblocking(False)
+        with pytest.raises(BlockingIOError):  # nobody connected to the proxy
+            proxy.accept()

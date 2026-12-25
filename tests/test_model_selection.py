@@ -7,6 +7,7 @@ import sys
 import types
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from leaguemap.app_config import available_models, load_config, save_config
@@ -107,10 +108,17 @@ def test_set_detector_swaps_engine_on_next_tick():
 # --- Detector device selection ---------------------------------------------
 
 
-def _stub_ml(monkeypatch, cuda_available: bool):
+def _stub_ml(monkeypatch, cuda_available: bool, cuda_works: bool = True):
     class StubYOLO:
         def __init__(self, path):
             self.names = {0: "Ahri"}
+
+        def predict(self, image, *, device, **kw):
+            assert image.shape == (256, 256, 3) and not image.any()
+            if device != "cpu" and not cuda_works:
+                raise RuntimeError("CUDA error: no kernel image is available for execution on the device")
+            empty = SimpleNamespace(tolist=lambda: [])
+            return [SimpleNamespace(boxes=SimpleNamespace(cls=empty, xywh=empty, conf=empty))]
 
     monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=StubYOLO))
     monkeypatch.setitem(
@@ -128,6 +136,15 @@ def test_detector_defaults_to_gpu_when_available(monkeypatch):
 def test_detector_defaults_to_cpu_without_cuda(monkeypatch):
     _stub_ml(monkeypatch, cuda_available=False)
     assert Detector("x.pt").device == "cpu"
+
+
+def test_detector_falls_back_to_cpu_when_the_gpu_cannot_run_the_model(monkeypatch, caplog):
+    # An old card: torch reports CUDA, but the installed build has no kernels for it.
+    _stub_ml(monkeypatch, cuda_available=True, cuda_works=False)
+    det = Detector("x.pt")
+    assert det.device == "cpu"
+    assert "no kernel image" in caplog.text
+    assert det.detect(np.zeros((256, 256, 3), np.uint8)) == []
 
 
 def test_detector_honours_explicit_device(monkeypatch):

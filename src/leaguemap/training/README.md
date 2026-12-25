@@ -1,45 +1,37 @@
-# Retraining pipeline
+# Training the detector
 
-Keeps the minimap detector current as Riot releases new champions. Run on a
-machine with the CUDA GPU (your Windows box, or WSL).
+The detector knows a fixed set of champions. A champion released after it was trained cannot be recognised until the model is updated. These commands train a new model on synthetic minimap images, made from current champion icons, starting from an existing model.
 
-## Why it's needed
-The detector classifies champions from a fixed set of classes baked into the
-model. A champion released *after* the model was trained isn't a class, so it
-can't be identified. This pipeline detects that and fixes it — either by pulling
-an updated model from the author, or by retraining locally (warm-started from the
-current weights, on freshly generated synthetic data that includes the new
-champions).
+Training needs an NVIDIA GPU and takes hours with the default settings. In the app, the **Training…** button runs `make` for you.
 
-## One command
-```bash
-python -m leaguemap.training update
-```
-It will:
-1. **check** — diff Data Dragon's current champions vs the model's classes.
-2. if none missing → stop (up to date).
-3. else **try upstream** — download the author's latest model; if it now covers
-   the new champions, it tells you to use that (no training needed).
-4. else **retrain** — scrape current-patch champion icons, generate a synthetic
-   YOLO dataset (with a held-out val split), and fine-tune **warm-started from
-   your current weights** (or the author's newer model, if it covers more
-   champions). Installs the result over the default weights, keeping a one-time
-   `.orig` backup.
+Run the commands from the repository root, inside the virtual environment:
 
-The retrained model is installed over the default weights automatically; just start
-LeagueMap normally. The previous weights stay selectable in the app's Model
-dropdown (and on disk as `yolo11s-minimap.orig.pt`).
+| Command | What it does |
+|---|---|
+| `python -m leaguemap.training check` | Lists current champions the model does not know. |
+| `python -m leaguemap.training update` | Does nothing if the model is up to date. Otherwise installs the published model if that covers every champion, or trains a new one. |
+| `python -m leaguemap.training make --name my-model` | Trains a named model into `data/models/my-model/`. `--set-default` also installs it as the default if it passes the checks. |
+| `python -m leaguemap.training compare --old OLD.pt` | Compares the default model with another one on champions both know. |
+| `python -m leaguemap.training generate -n 40000` | Only builds a synthetic dataset. |
+| `python -m leaguemap.training train --data PATH/data.yaml` | Only trains, on a dataset you generated. Runs no checks and installs nothing. |
+| `python -m leaguemap.training pull` | Replaces the bundled models with the ones published by [boboyes](https://huggingface.co/boboyes/leagueoflegends-minimap-detection). |
 
-## Sub-commands
-- `python -m leaguemap.training check` — list missing champions.
-- `python -m leaguemap.training generate -n 40000` — build a synthetic dataset.
-- `python -m leaguemap.training train --data data/datasets/synthetic/data.yaml` — fine-tune.
-- `python -m leaguemap.training compare` — regression-check the installed model
-  against the `.orig.pt` backup on champions both know (name-based matching).
+Add `--help` to a command to see its options.
 
-## Notes
-- Synthetic data uses Data Dragon icons composited onto the SR minimap with
-  domain randomization (size, team ring, rotation, overlap, brightness, JPEG noise).
-- A future, retrain-free alternative is *detect-then-classify*: use the model only
-  to find blobs and identify each against live Data-Dragon icons — then new
-  champions never need retraining. This pipeline is the pragmatic path for now.
+> [!CAUTION]
+> The bundled `yolo11s` model already covers more champions than the published one (173 instead of 170 in December 2026). `pull` is therefore usually a step back. It installs a file only if it loads, and keeps your previous model as `*.orig.pt` the first time.
+
+## Checks before a model is installed
+
+`update` and `make --set-default` replace the default model only if the new one
+
+1. finds and names at least 85 % of champions correctly on fresh synthetic images, and
+2. is at most 3 percentage points worse than its base model on the champions both know.
+
+`--force` skips these checks. The first install keeps the previous model as `yolo11s-minimap.orig.pt`, which stays selectable in the app. Later installs do not make another backup.
+
+All checks use synthetic images, so try a new model in a real replay or custom game before relying on it.
+
+## Where the data goes
+
+On Windows, datasets and training runs are written to `%USERPROFILE%\.leaguemap`; elsewhere to `data/`. If `make` or `update` is interrupted, its temporary files are removed at the next training run or app start.

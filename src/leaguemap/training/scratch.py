@@ -10,6 +10,7 @@ run and by the app — deletes the paths of every journal whose process is gone.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import time
@@ -19,6 +20,7 @@ from pathlib import Path
 import psutil
 
 JOURNAL_DIR = "in_progress"
+log = logging.getLogger("leaguemap.training")
 
 
 def _create_time(pid: int) -> float | None:
@@ -46,6 +48,13 @@ def _remove(path: Path) -> bool:
         except OSError:
             pass
     return not path.exists()
+
+
+def _is_scratch(path: Path, work_dir: Path) -> bool:
+    """True only strictly inside the work dir or data/models, the places runs write to."""
+    roots = [work_dir.resolve(), Path("data/models").resolve()]
+    path = path.resolve()
+    return path not in roots and any(r in path.parents for r in roots)
 
 
 class ScratchRun:
@@ -82,8 +91,12 @@ class ScratchRun:
 
 
 def _abort_entry(journal: Path, entry: dict) -> list[Path]:
+    work_dir = journal.parent.parent
     removed, left = [], []
     for p in map(Path, entry.get("paths", [])):
+        if not _is_scratch(p, work_dir):
+            log.warning("not deleting %s: it is outside %s and data/models", p, work_dir)
+            continue
         (removed if _remove(p) else left).append(p)
     if left:  # keep the journal so the next sweep retries what is still locked
         entry["paths"] = [str(p) for p in left]

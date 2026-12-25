@@ -36,6 +36,8 @@ DOT_COLORS = {"tracking": "#3fb950", "waiting": "#d29922", "off": "#8b949e"}
 def status_level(text: str) -> str:
     """Classify a status message into a running-indicator level."""
     t = text.lower()
+    if t.startswith("error"):  # whatever words the error message contains
+        return "waiting"
     if "tracking" in t or "in game" in t:
         return "tracking"
     if "not running" in t or "stopped" in t:
@@ -144,6 +146,7 @@ class ControlPanel(QWidget):
         self.status_dot.setStyleSheet(f"color: {DOT_COLORS['off']};")
         status_row.addWidget(self.status_dot)
         self.status = QLabel("Waiting for League…")
+        self.status.setWordWrap(True)  # an error text would widen the whole panel
         status_row.addWidget(self.status, 1)
         root.addLayout(status_row)
 
@@ -204,7 +207,7 @@ class ControlPanel(QWidget):
         root.addLayout(scale_row)
 
         # Detector checkpoint; repopulated from data/models at startup. The
-        # Retrain button lives here because it produces/updates these checkpoints.
+        # Training button lives here because it produces/updates these checkpoints.
         model_row = QHBoxLayout()
         model_row.addWidget(QLabel("Model:"))
         self.model_combo = QComboBox()

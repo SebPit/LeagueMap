@@ -6,14 +6,13 @@ roster mask is what turns a noisy 170-way detector into a robust read.
 """
 from pathlib import Path
 
-import pytest
-
 from leaguemap.detector import Detector, RawDetection, filter_to_roster, parse_detections
 
 NAMES = {0: "Aatrox", 1: "Ahri", 2: "Amumu", 3: "Veigar"}
 
-_MODEL = Path("data/models/boboyes/yolo11n-minimap.pt")
-_SAMPLE = Path("reference/DeeperLeague/example_cropped_image.png")
+_ROOT = Path(__file__).resolve().parents[1]
+_MODEL = _ROOT / "data/models/boboyes/yolo11n-minimap.pt"
+_SAMPLE = _ROOT / "assets/sample_minimap.png"
 
 
 def test_parse_detections_maps_class_ids_to_champion_keys():
@@ -44,17 +43,11 @@ def test_filter_to_roster_is_case_insensitive_and_canonicalizes():
     assert [d.champion_key for d in kept] == ["Fiddlesticks"]  # matched + canonicalized
 
 
-@pytest.mark.skipif(
-    not _MODEL.exists() or not _SAMPLE.exists(), reason="pretrained model / sample frame not present"
-)
 def test_detector_returns_only_roster_champions_on_real_frame():
     import cv2
 
-    try:
-        detector = Detector(_MODEL, conf=0.25)
-    except Exception as exc:  # ultralytics/torch unavailable
-        pytest.skip(f"detector unavailable: {exc}")
-
+    assert _MODEL.exists() and _SAMPLE.exists()  # both are part of the repository
+    detector = Detector(_MODEL, conf=0.25)
     img = cv2.imread(str(_SAMPLE))
     roster = {"Amumu", "Aatrox", "Sivir", "Vladimir", "Kled"}
     found = {d.champion_key for d in detector.detect(img, allowed_keys=roster)}

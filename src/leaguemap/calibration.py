@@ -1,7 +1,7 @@
-"""Minimap calibration: four corner clicks -> capture rect + canonical->world.
+"""Minimap calibration: two corner clicks -> capture rect + canonical->world.
 
-The user clicks the minimap's corners (TL, TR, BR, BL) once in a custom game.
-We store those screen points and derive everything else: the screen rectangle to
+The user clicks two opposite corners of the minimap once in a custom game. We
+store its four corners and derive everything else: the screen rectangle to
 grab, the corners' positions after the crop is resized to a canonical square
 (what the detector runs on), and the CoordMapper to world coordinates.
 """
@@ -11,6 +11,7 @@ import json
 from dataclasses import dataclass
 
 from .geometry import CoordMapper
+from .logsetup import get_logger
 
 
 @dataclass(frozen=True)
@@ -60,3 +61,17 @@ class MinimapGeometry:
             corners_screen=tuple(tuple(c) for c in data["corners_screen"]),
             canonical_size=int(data["canonical_size"]),
         )
+
+
+def load_calibration(path) -> MinimapGeometry | None:
+    """The saved calibration, or None (= not calibrated) if there is none or the
+    file can't be used: unreadable, or a rectangle without any area."""
+    try:
+        geometry = MinimapGeometry.load(path)
+        geometry.coord_mapper()  # what every tick needs; divides by the size
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        get_logger("calibration").warning("ignoring the saved calibration %s: %r", path, exc)
+        return None
+    return geometry

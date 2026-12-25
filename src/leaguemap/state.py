@@ -2,7 +2,7 @@
 
 Fog-of-war semantics: a champion seen this frame is `is_live` with age 0; a
 champion not seen this frame persists at its last-known position with a growing
-`age_seconds` until re-detected. WorldState never auto-deletes — the Step-2 GUI
+`age_seconds` until re-detected. WorldState never auto-deletes — the GUI
 decides what to show (`tracked`) and when to hide it (`active_within`).
 """
 from __future__ import annotations

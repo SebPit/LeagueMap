@@ -148,10 +148,12 @@ def parse_roster(allgamedata: dict) -> Roster:
 
 
 def make_client(base_url: str = "https://127.0.0.1:2999", timeout: float = 2.0):
-    """An httpx client for the local Live Client Data API (self-signed cert)."""
+    """An httpx client for the local Live Client Data API (self-signed cert).
+
+    trust_env=False: a system proxy can't reach this machine's own 127.0.0.1."""
     import httpx
 
-    return httpx.Client(base_url=base_url, verify=False, timeout=timeout)
+    return httpx.Client(base_url=base_url, verify=False, timeout=timeout, trust_env=False)
 
 
 def fetch_allgamedata(client) -> dict:

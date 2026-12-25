@@ -1,9 +1,9 @@
 """Minimap pixel <-> Summoner's Rift world coordinate mapping.
 
-The user calibrates by clicking the four corners of the on-screen minimap. Those
-four image points map to the four world corners of Summoner's Rift, which fully
-determines a homography (exact for the affine/rectangular case, robust to a
-slightly non-square click quad).
+The user calibrates by clicking two opposite corners of the on-screen minimap,
+which give all four. Those four image points map to the four world corners of
+Summoner's Rift, which fully determines a homography (exact for the
+affine/rectangular case).
 """
 from __future__ import annotations
 

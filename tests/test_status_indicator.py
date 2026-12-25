@@ -27,6 +27,10 @@ def test_status_level_waiting_is_the_default():
         assert status_level(msg) == "waiting", msg
 
 
+def test_status_level_of_an_error_ignores_the_words_in_it():
+    assert status_level("Error: OSError: tracking device not running (see Debug Console)") == "waiting"
+
+
 def test_every_level_has_a_colour():
     assert set(DOT_COLORS) == {"tracking", "waiting", "off"}
 

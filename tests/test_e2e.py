@@ -3,18 +3,13 @@
 Treats a real minimap sample as the captured crop, runs the actual YOLO11
 detector through the PerceptionEngine, and asserts the produced WorldState has
 only roster champions, each at plausible Summoner's Rift world coordinates.
-Skips cleanly when the model/sample aren't present.
 """
+import sys
 from pathlib import Path
 
-import pytest
-
-_MODEL = Path("data/models/boboyes/yolo11n-minimap.pt")
-_SAMPLE = Path("reference/DeeperLeague/example_cropped_image.png")
-
-pytestmark = pytest.mark.skipif(
-    not _MODEL.exists() or not _SAMPLE.exists(), reason="pretrained model / sample frame not present"
-)
+_ROOT = Path(__file__).resolve().parents[1]
+_MODEL = _ROOT / "data/models/boboyes/yolo11n-minimap.pt"
+_SAMPLE = _ROOT / "assets/sample_minimap.png"
 
 # Generous SR world bounds for a sanity check (min -120, max ~14980, plus slack).
 WORLD_LO, WORLD_HI = -250.0, 15200.0
@@ -28,11 +23,8 @@ def test_full_engine_produces_roster_world_positions_on_real_frame():
     from leaguemap.detector import Detector
     from leaguemap.engine import PerceptionEngine
 
-    try:
-        detector = Detector(_MODEL, conf=0.25)
-    except Exception as exc:  # ultralytics/torch unavailable
-        pytest.skip(f"detector unavailable: {exc}")
-
+    assert _MODEL.exists() and _SAMPLE.exists()  # both are part of the repository
+    detector = Detector(_MODEL, conf=0.25)
     sample = cv2.imread(str(_SAMPLE))
     h, w = sample.shape[:2]
     # Treat the sample itself as the captured minimap crop.
@@ -54,3 +46,30 @@ def test_full_engine_produces_roster_world_positions_on_real_frame():
         assert WORLD_LO <= wy <= WORLD_HI
         assert s.is_live is True
         assert s.team in {"ALLY", "ENEMY"}
+
+
+def test_dev_mode_shows_every_champion_on_the_sample(qapp, tmp_path, monkeypatch):
+    import leaguemap.app as app_mod
+    from leaguemap.__main__ import DEFAULT_BACKGROUND, DEFAULT_MODEL, DEFAULT_SAMPLE
+    from leaguemap.view import build_render_items
+
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_game_lifecycle import FakeAnnouncer
+
+    monkeypatch.setattr(app_mod, "LOG_FILE", tmp_path / "leaguemap.log")
+    monkeypatch.setattr(app_mod, "CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(app_mod, "VoiceAnnouncer", FakeAnnouncer)
+    monkeypatch.setattr(app_mod.LeagueMapApp, "_sweep_training_scratch", lambda self: None)
+    app = app_mod.build_dev_app(
+        _ROOT / DEFAULT_MODEL, _ROOT / DEFAULT_SAMPLE, str(_ROOT / DEFAULT_BACKGROUND)
+    )
+    app._icon_prefetch = None  # no downloads
+
+    app.controller.tick()
+
+    window = app.map_window
+    items = build_render_items(window._ws, window._mapper(0, 0, 500), window._tracked, window._max_age)
+    shown = {i.champion_key for i in items}
+    assert shown == {s.champion_key for s in window._ws.sightings.values()}
+    assert shown == {"Kled", "Amumu", "Vladimir", "Sivir", "Gwen", "Aatrox"}
+    assert not window._bg.isNull()

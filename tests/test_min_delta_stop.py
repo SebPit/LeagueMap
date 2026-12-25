@@ -38,3 +38,8 @@ def test_delta_measured_from_best_not_previous():
     s.update(1, 0.9000)
     s.update(2, 0.9004)
     assert not s.update(3, 0.9011)  # 0.9011 > 0.9000 + 0.001 -> new best, reset
+
+
+def test_patience_zero_never_stops():
+    s = _MinDeltaStopper(patience=0, min_delta=0.001)
+    assert not any(s.update(epoch, 0.90) for epoch in range(1, 500))

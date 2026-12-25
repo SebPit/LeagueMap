@@ -1,13 +1,17 @@
 """Champion-blob detection on a minimap crop, with per-game roster masking.
 
-The Ultralytics YOLO11 model emits 170-way champion boxes. We convert them to
-RawDetections (champion key + center pixel + confidence) and keep only champions
-present in this match. Identity ultimately comes from the roster mask (Phase 1)
-or a per-match classifier (Phase 2); the model supplies location + a candidate.
+The Ultralytics YOLO11 model emits boxes with one class per champion it was
+trained on. We convert them to RawDetections (champion key + center pixel +
+confidence) and keep only champions present in this match. The model supplies
+both location and identity, so a champion it wasn't trained on is never found.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+
+import numpy as np
+
+from .logsetup import get_logger
 
 
 @dataclass(frozen=True)
@@ -61,6 +65,15 @@ class Detector:
             except Exception:
                 device = None
         self.device = device
+        if device == 0:
+            # is_available() also says yes to a card this torch build has no
+            # kernels for; only running the model tells.
+            try:
+                self.detect(np.zeros((256, 256, 3), dtype=np.uint8))
+            except Exception as exc:
+                get_logger("detector").warning("GPU can't run the model, using the CPU: %s", exc)
+                self.model = YOLO(str(model_path))  # drop what is left on the GPU
+                self.device = "cpu"
 
     def detect(self, image_bgr, allowed_keys=None) -> list[RawDetection]:
         """Run detection on a minimap image; optionally mask to a roster."""

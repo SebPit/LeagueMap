@@ -1,8 +1,7 @@
 """Fullscreen calibration overlay (PySide6, runs on the real screen).
 
-The user clicks the minimap's four corners in order (TL, TR, BR, BL); the overlay
-emits them as screen-pixel points, which become a MinimapGeometry. Windows-side
-glue — there is no headless test for the click interaction.
+The user clicks two opposite corners of the minimap; the overlay emits its four
+corners (TL, TR, BR, BL) as screen-pixel points, which become a MinimapGeometry.
 """
 from __future__ import annotations
 
@@ -11,6 +10,9 @@ from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 _ORDER = ["top-left", "bottom-right"]
+# A second click nearer than this (logical px, in x or y) is a double-click or a
+# slip: no minimap is that small.
+_MIN_SIZE = 50
 
 
 class CalibrationOverlay(QWidget):
@@ -30,22 +32,29 @@ class CalibrationOverlay(QWidget):
         except Exception:
             pass
         self.setGeometry(screen.geometry())
+        self._origin = screen.geometry().topLeft()
         self.showFullScreen()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         gp = event.globalPosition()  # logical (device-independent) coords
+        if self._points:
+            x, y = self._points[0]
+            if min(abs(gp.x() - x), abs(gp.y() - y)) < _MIN_SIZE:
+                return
         self._points.append((gp.x(), gp.y()))  # kept logical for drawing
         self.update()
         if len(self._points) == 2:
             # The minimap is square: derive 4 axis-aligned corners from the two
             # opposite clicks (TL, BR), then convert to PHYSICAL pixels so they
             # match mss capture under Windows display scaling (125% -> dpr 1.25).
+            # Qt leaves a screen's origin unscaled, so scale from there.
             (ax, ay), (bx, by) = self._points
             x0, x1 = sorted((ax, bx))
             y0, y1 = sorted((ay, by))
             corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]  # TL, TR, BR, BL
             dpr = self._scale_override if self._scale_override else self.devicePixelRatioF()
-            physical = [(round(x * dpr), round(y * dpr)) for x, y in corners]
+            ox, oy = self._origin.x(), self._origin.y()
+            physical = [(round(ox + (x - ox) * dpr), round(oy + (y - oy) * dpr)) for x, y in corners]
             self.corners_captured.emit(physical)
             self.close()
 

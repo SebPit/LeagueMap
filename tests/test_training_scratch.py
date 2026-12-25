@@ -20,7 +20,7 @@ def test_exception_deletes_tracked_paths_only(tmp_path):
     keep = _mk(tmp_path / "keep")
     with pytest.raises(KeyboardInterrupt):
         with scratch_run(tmp_path / "work") as run:
-            synth = _mk(run.track(tmp_path / "synth"))
+            synth = _mk(run.track(tmp_path / "work" / "synth"))
             raise KeyboardInterrupt
     assert not synth.exists()
     assert keep.exists()
@@ -29,13 +29,13 @@ def test_exception_deletes_tracked_paths_only(tmp_path):
 
 def test_normal_finish_keeps_outputs_and_drops_journal(tmp_path):
     with scratch_run(tmp_path / "work") as run:
-        synth = _mk(run.track(tmp_path / "synth"))
+        synth = _mk(run.track(tmp_path / "work" / "synth"))
     assert synth.exists()
     assert not list((tmp_path / "work" / JOURNAL_DIR).glob("*.json"))
 
 
 def test_only_if_new_leaves_preexisting_path_alone(tmp_path):
-    existing = _mk(tmp_path / "models" / "mine")
+    existing = _mk(tmp_path / "work" / "models" / "mine")
     with pytest.raises(RuntimeError):
         with scratch_run(tmp_path / "work") as run:
             run.track(existing, only_if_new=True)
@@ -60,7 +60,7 @@ def _dead_pid() -> int:
 def test_sweep_cleans_runs_whose_process_is_gone(tmp_path):
     """Console closed / process killed: no in-process cleanup ran."""
     work = tmp_path / "work"
-    synth = _mk(tmp_path / "synth")
+    synth = _mk(work / "synth")
     j = _journal(work, _dead_pid(), 123.0, [synth])
     assert sweep(work) == [synth.resolve()] or not synth.exists()
     assert not synth.exists() and not j.exists()
@@ -68,7 +68,7 @@ def test_sweep_cleans_runs_whose_process_is_gone(tmp_path):
 
 def test_sweep_leaves_live_runs_alone(tmp_path):
     work = tmp_path / "work"
-    synth = _mk(tmp_path / "synth")
+    synth = _mk(work / "synth")
     me = psutil.Process(os.getpid())
     j = _journal(work, me.pid, me.create_time(), [synth])
     assert sweep(work) == []
@@ -78,7 +78,7 @@ def test_sweep_leaves_live_runs_alone(tmp_path):
 def test_sweep_treats_reused_pid_as_dead(tmp_path):
     """Windows recycles PIDs: same pid, different start time = a different process."""
     work = tmp_path / "work"
-    synth = _mk(tmp_path / "synth")
+    synth = _mk(work / "synth")
     _journal(work, os.getpid(), 1.0, [synth])
     sweep(work)
     assert not synth.exists()
@@ -88,11 +88,38 @@ def test_sweep_keeps_journal_when_deletion_fails(tmp_path, monkeypatch):
     import leaguemap.training.scratch as scratch
 
     work = tmp_path / "work"
-    synth = _mk(tmp_path / "synth")
+    synth = _mk(work / "synth")
     j = _journal(work, _dead_pid(), 0.0, [synth])
     monkeypatch.setattr(scratch, "_remove", lambda p: False)  # e.g. file still locked
     sweep(work)
     assert j.exists()  # retried by the next sweep
+
+
+def test_sweep_never_deletes_outside_the_work_dir_and_data_models(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    monkeypatch.chdir(checkout)
+    work = checkout / "data"  # as on Linux, where data/models lies in the work dir too
+    documents = _mk(tmp_path / "Documents")
+    models = _mk(work / "models")
+    unfinished = _mk(models / "x")
+    j = _journal(work, _dead_pid(), 0.0, [documents, work, work / "..", models, unfinished])
+    assert sweep(work) == [unfinished]
+    assert (documents / "img.png").exists() and (models / "img.png").exists()
+    assert not unfinished.exists() and not j.exists()
+
+
+def test_abort_deletes_a_model_folder_but_nothing_outside(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    monkeypatch.chdir(checkout)
+    documents = _mk(tmp_path / "Documents")
+    with pytest.raises(KeyboardInterrupt):
+        with scratch_run(tmp_path / "localdisk") as run:
+            run.track(documents)
+            model = _mk(run.track(Path("data/models/x")))
+            raise KeyboardInterrupt
+    assert documents.exists() and not model.exists()
 
 
 # --- through the CLI ------------------------------------------------------
@@ -128,6 +155,31 @@ def test_make_interrupted_during_training_removes_its_temp_data(tmp_path, monkey
     assert not (work / "datasets" / "synth_x").exists()
     assert not run_dir.exists()
     assert not (checkout / "data" / "models" / "x").exists()
+
+
+@pytest.mark.parametrize("name", ["..", ".", "", "a/b", "a\\b", "../x", "C:x", ".hidden", "-x", "x.", "x\n"])
+def test_make_refuses_a_name_that_is_not_a_plain_folder_name(tmp_path, monkeypatch, capsys, name):
+    cli, checkout, work = _cli(tmp_path, monkeypatch)
+    precious = _mk(work / "datasets")
+    monkeypatch.setattr(
+        sys.modules["leaguemap.training.synth"], "generate_dataset",
+        lambda *a, **k: pytest.fail("the run started"),
+    )
+    assert cli.main(["make", f"--name={name}"]) == 1
+    assert "Invalid --name" in capsys.readouterr().out
+    assert precious.exists()
+
+
+def test_make_refuses_an_absolute_name(tmp_path, monkeypatch):
+    cli, checkout, work = _cli(tmp_path, monkeypatch)
+    documents = _mk(tmp_path / "Documents")
+
+    def _full_disk(*a, **k):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(sys.modules["leaguemap.training.synth"], "generate_dataset", _full_disk)
+    assert cli.main(["make", "--name", str(documents)]) == 1
+    assert (documents / "img.png").exists()
 
 
 def test_make_sweeps_leftovers_of_a_killed_run_first(tmp_path, monkeypatch):

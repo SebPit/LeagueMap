@@ -1,14 +1,14 @@
-"""Tests for MinimapGeometry: 4 corner clicks -> capture rect + canonical->world.
+"""Tests for MinimapGeometry: 4 corners -> capture rect + canonical->world.
 
-The user clicks the minimap's four corners (TL, TR, BR, BL) in full-screen
-pixels. From that we derive (a) the screen rect to capture, (b) where those
+The user clicks two opposite corners, which give the minimap's four (TL, TR, BR,
+BL) in screen pixels. From them we derive (a) the screen rect to capture, (b) where those
 corners land after the crop is resized to a canonical square, and (c) a
 CoordMapper from canonical-crop pixels to Summoner's Rift world coordinates.
 Stored to disk so it survives until the user recalibrates.
 """
 import pytest
 
-from leaguemap.calibration import MinimapGeometry
+from leaguemap.calibration import MinimapGeometry, load_calibration
 
 # An axis-aligned square minimap, bottom-right of a 2560x1440 screen.
 CORNERS = [(2180.0, 1060.0), (2460.0, 1060.0), (2460.0, 1340.0), (2180.0, 1340.0)]
@@ -41,3 +41,28 @@ def test_save_load_roundtrip(tmp_path):
     loaded = MinimapGeometry.load(path)
     assert loaded.corners_screen == g.corners_screen
     assert loaded.canonical_size == g.canonical_size
+
+
+def test_load_calibration_returns_the_saved_one(tmp_path):
+    g = MinimapGeometry(corners_screen=CORNERS)
+    g.save(tmp_path / "minimap.json")
+    assert load_calibration(tmp_path / "minimap.json") == g
+
+
+@pytest.mark.parametrize("text", [
+    "",
+    "{",
+    "[]",
+    "{}",
+    '{"corners_screen": [], "canonical_size": 256}',
+    '{"corners_screen": [[0, 0], [9, 9]], "canonical_size": 256}',
+    '{"corners_screen": [[300, 300], [300, 300], [300, 300], [300, 300]], "canonical_size": 256}',
+    '{"corners_screen": [[0, 5], [9, 5], [9, 5], [0, 5]], "canonical_size": 256}',
+])
+def test_an_unusable_calibration_counts_as_not_calibrated(tmp_path, text):
+    (tmp_path / "minimap.json").write_text(text)
+    assert load_calibration(tmp_path / "minimap.json") is None
+
+
+def test_no_calibration_file_is_not_calibrated(tmp_path):
+    assert load_calibration(tmp_path / "minimap.json") is None

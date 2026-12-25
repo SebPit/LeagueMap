@@ -157,18 +157,67 @@ def test_make_latest_downloads_to_local_disk_not_the_checkout(tmp_path, monkeypa
     assert Path(calls["train"]["weights"]).read_bytes() == b"UPSTREAM"
 
 
-def test_pull_downloads_locally_then_copies_into_models_dir(tmp_path, monkeypatch):
+def _pull_setup(tmp_path, monkeypatch, loads):
+    """A checkout with an installed model; `loads(path)` stands in for YOLO's loading."""
     import leaguemap.training.__main__ as cli
 
     checkout = tmp_path / "checkout"
-    checkout.mkdir()
+    models = checkout / "data" / "models" / "boboyes"
+    models.mkdir(parents=True)
+    (models / "yolo11s-minimap.pt").write_bytes(b"OLD")
     monkeypatch.chdir(checkout)
     work = tmp_path / "localdisk"
     monkeypatch.setattr(cli, "local_work_dir", lambda: work)
     monkeypatch.setattr(cli, "_coverage_report", lambda p: [])
+    monkeypatch.setattr("leaguemap.training.champions.model_champion_keys", loads)
     recorded = []
     _fake_hf(monkeypatch, recorded)
+    return cli, models, work, recorded
 
-    assert cli.main(["pull", "--files", "yolo11s-minimap.pt"]) == 0
-    assert all(work.resolve() in d.parents or d == work.resolve() for d in recorded)
-    assert (checkout / "data" / "models" / "boboyes" / "yolo11s-minimap.pt").read_bytes() == b"UPSTREAM"
+
+def test_pull_downloads_locally_then_copies_into_models_dir(tmp_path, monkeypatch):
+    loaded = []
+    cli, models, work, recorded = _pull_setup(tmp_path, monkeypatch, loaded.append)
+
+    assert cli.main(["pull"]) == 0
+    assert recorded and all(work.resolve() in d.parents or d == work.resolve() for d in recorded)
+    assert [work in p.parents for p in loaded] == [True]  # checked before it is installed
+    assert (models / "yolo11s-minimap.pt").read_bytes() == b"UPSTREAM"
+    assert (models / "yolo11s-minimap.orig.pt").read_bytes() == b"OLD"  # the usual backup
+
+    # The backup isn't a published file: a second pull must not ask for it.
+    recorded.clear()
+    assert cli.main(["pull"]) == 0
+    assert len(recorded) == 1
+
+
+def test_pull_keeps_the_installed_model_when_the_download_does_not_load(tmp_path, monkeypatch, capsys):
+    def _broken(path):
+        raise RuntimeError("invalid load key")
+
+    cli, models, _work, _recorded = _pull_setup(tmp_path, monkeypatch, _broken)
+
+    assert cli.main(["pull"]) != 0
+    assert [p.name for p in models.iterdir()] == ["yolo11s-minimap.pt"]
+    assert (models / "yolo11s-minimap.pt").read_bytes() == b"OLD"
+    assert "invalid load key" in capsys.readouterr().out
+
+
+def test_pull_reports_failure_when_one_of_two_files_does_not_load(tmp_path, monkeypatch):
+    def _loads(path):
+        if "yolo11n" in path.name:
+            raise RuntimeError("invalid load key")
+
+    cli, models, _work, _recorded = _pull_setup(tmp_path, monkeypatch, _loads)
+
+    assert cli.main(["pull", "--files", "yolo11n-minimap.pt", "yolo11s-minimap.pt"]) != 0
+    assert not (models / "yolo11n-minimap.pt").exists()
+    assert (models / "yolo11s-minimap.pt").read_bytes() == b"UPSTREAM"
+
+
+def test_messages_name_commands_that_exist(tmp_path, monkeypatch, capsys):
+    cli, _models, _work, _recorded = _pull_setup(tmp_path, monkeypatch, lambda p: None)
+    monkeypatch.setattr(cli, "_coverage_report", lambda p: ["Zaahen"])
+    cli.main(["pull"])
+    out = capsys.readouterr().out
+    assert "python -m leaguemap.training update" in out and ".bat" not in out

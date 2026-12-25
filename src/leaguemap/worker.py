@@ -28,6 +28,7 @@ class PerceptionWorker(QThread):
         self._running = True
         self._last_status = None
         self._tracking = False
+        self._error = None  # why the last tick failed
         self._lr_at = 0.0
         self._lr_val = False
 
@@ -40,11 +41,14 @@ class PerceptionWorker(QThread):
 
         while self._running:
             self._tracking = False
+            self._error = None
             if self._is_league_running():  # cached; skip all work when League is closed
                 try:
                     self.controller.tick()
-                except Exception:
+                except Exception as exc:
                     log.exception("perception tick failed")
+                    # One short line: CUDA errors run over several.
+                    self._error = " ".join(f"{type(exc).__name__}: {exc}".split())[:120]
             self._emit_status()
             # Full rate only while actively capturing; idle slowly otherwise so
             # the refused HTTP + process scan don't starve the GUI thread.
@@ -68,13 +72,16 @@ class PerceptionWorker(QThread):
             s = "League not running"
         elif self.controller.geometry is None:
             s = "League running — click Calibrate"
+        elif self._error is not None:
+            s = f"Error: {self._error} (see Debug Console)"
         elif self._tracking:
             return  # the GUI sets the tracking status (it has the count)
         elif self.capture_gate is not None and not self.capture_gate():
             s = "Tab INTO League — it must be the front window to capture"
         else:
             s = "Ready — waiting for a game…"
-        if s != self._last_status:
+        # An error is sent every time: the tracking status may have replaced it.
+        if s != self._last_status or self._error is not None:
             self._last_status = s
             self.status.emit(s)
 

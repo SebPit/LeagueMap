@@ -103,3 +103,20 @@ def test_preset_button_restores_update_defaults(qapp):
     dlg.apply_update_preset()
     opts = dlg.options()
     assert opts["num"] == 40000 and opts["epochs"] == 60 and opts["badges"] is True
+
+
+def test_dialog_disables_start_for_a_name_that_is_no_folder_name(qapp):
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    from leaguemap.training_dialog import TrainingDialog
+
+    dlg = TrainingDialog()
+    start = dlg.buttons.button(QDialogButtonBox.Ok)
+    assert start.isEnabled() and dlg.name_hint.isHidden()
+    for bad in ("..", "/home/me/Documents", r"C:\Users\me\Desktop", "a/b", "x."):
+        dlg.name_edit.setText(bad)
+        assert not start.isEnabled(), bad
+        assert not dlg.name_hint.isHidden() and dlg.name_hint.text()
+    for good in ("my-model", "Patch 16.24", "a", "", "  padded  "):  # empty = the default name
+        dlg.name_edit.setText(good)
+        assert start.isEnabled() and dlg.name_hint.isHidden(), good

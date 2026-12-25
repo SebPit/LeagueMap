@@ -21,7 +21,13 @@ from PySide6.QtWidgets import (
 )
 
 from .app_config import model_display_label
-from .training import DEFAULT_EPOCHS, DEFAULT_NUM_IMAGES, DEFAULT_PATIENCE
+from .training import (
+    DEFAULT_EPOCHS,
+    DEFAULT_NUM_IMAGES,
+    DEFAULT_PATIENCE,
+    MODEL_NAME_HINT,
+    valid_model_name,
+)
 
 LATEST = "Latest published (Hugging Face)"
 
@@ -57,7 +63,11 @@ class TrainingDialog(QDialog):
         form.addRow("Base model (warm start):", self.base_combo)
 
         self.name_edit = QLineEdit(default_name)
+        self.name_edit.textChanged.connect(self._check_name)
         form.addRow("Output name:", self.name_edit)
+        self.name_hint = QLabel(MODEL_NAME_HINT)
+        self.name_hint.setWordWrap(True)
+        form.addRow("", self.name_hint)
 
         self.images_spin = QSpinBox()
         self.images_spin.setRange(100, 200000)
@@ -96,6 +106,13 @@ class TrainingDialog(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         root.addWidget(self.buttons)
+        self._check_name()
+
+    def _check_name(self) -> None:
+        """No start with a name that can't be a folder name; the hint says why."""
+        ok = valid_model_name(self.options()["name"])
+        self.buttons.button(QDialogButtonBox.Ok).setEnabled(ok)
+        self.name_hint.setVisible(not ok)
 
     # --- API -------------------------------------------------------------
     def set_models(self, paths, current: str | None = None) -> None:

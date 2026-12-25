@@ -89,7 +89,9 @@ class FakeAnnouncer:
         self.engine_resets += 1
 
 
-def _make_app(tmp_path, monkeypatch, cfg=None, model_path=None, announcer=None):
+def _make_app(
+    tmp_path, monkeypatch, cfg=None, model_path=None, announcer=None, track_everyone=False
+):
     import leaguemap.app as app_mod
 
     monkeypatch.setattr(app_mod, "LOG_FILE", tmp_path / "leaguemap.log")
@@ -110,6 +112,7 @@ def _make_app(tmp_path, monkeypatch, cfg=None, model_path=None, announcer=None):
             calibration_path=tmp_path / "minimap.json",
             model_path=model_path,
             announcer=announcer if announcer is not None else FakeAnnouncer(),
+            track_everyone=track_everyone,
         )
     monkeypatch.setattr(app, "start", lambda: None)  # no worker thread in tests
     return app
@@ -148,6 +151,20 @@ def test_tracked_roles_carry_to_the_next_games_roster(qapp, tmp_path, monkeypatc
     app._on_roster(GAME2)
     # same ROLES, this game's champions
     assert app.control_panel.selected_champions() == {"ENEMY:Sett", "ENEMY:Zed"}
+
+
+def test_ticks_in_dev_mode_leave_the_saved_roles_alone(qapp, tmp_path, monkeypatch):
+    # --dev ticks all ten champions; the live app reads the same config file.
+    app = _make_app(
+        tmp_path, monkeypatch, cfg={"tracked_roles": ["ENEMY:JUNGLE"]}, track_everyone=True
+    )
+    app._on_roster(GAME1)
+    assert len(app.control_panel.selected_champions()) == 10
+
+    app.control_panel.set_champion_checked("ALLY:Lux", False)
+    assert len(app.control_panel.selected_champions()) == 9  # the click itself counts
+    app._save_config()
+    assert json.loads((tmp_path / "config.json").read_text())["tracked_roles"] == ["ENEMY:JUNGLE"]
 
 
 def test_champion_swap_keeps_an_empty_selection(qapp, tmp_path, monkeypatch):
@@ -249,3 +266,96 @@ def test_selected_model_persists_to_config(qapp, tmp_path, monkeypatch):
     app._save_config()
     saved = json.loads((tmp_path / "config.json").read_text())
     assert saved["model_path"] == "data/models/custom/best.pt"
+
+
+GOOD, BROKEN = "data/models/good/best.pt", "data/models/broken/best.pt"
+
+
+def _app_with_models(tmp_path, monkeypatch):
+    """An app whose dropdown lists a loadable and a broken model; the list of
+    pending loads lets a test run them when (and in the order) it wants."""
+    from types import SimpleNamespace
+
+    import leaguemap.app as app_mod
+    import leaguemap.detector as detector_mod
+
+    def _detector(path, conf):
+        if path == BROKEN:
+            raise RuntimeError("failed finding central directory")
+        return SimpleNamespace(path=path, device="cpu", model=SimpleNamespace(names={0: "Ahri"}))
+
+    app = _make_app(tmp_path, monkeypatch, model_path="data/models/boboyes/yolo11s-minimap.pt")
+    app.control_panel.set_models([app._model_path, GOOD, BROKEN], app._model_path)
+    loads = []
+    monkeypatch.setattr(detector_mod, "Detector", _detector)
+    monkeypatch.setattr(
+        app_mod.threading, "Thread",
+        lambda target, daemon: SimpleNamespace(start=lambda: loads.append(target)),
+    )
+
+    def pick(path):
+        app.control_panel.model_combo.setCurrentIndex(app.control_panel._model_values.index(path))
+
+    def saved():
+        app._save_config()
+        return json.loads((tmp_path / "config.json").read_text())["model_path"]
+
+    return app, pick, loads, saved
+
+
+def test_a_picked_model_is_saved_only_after_it_loaded(qapp, tmp_path, monkeypatch):
+    app, pick, loads, saved = _app_with_models(tmp_path, monkeypatch)
+    start = app._model_path
+
+    pick(BROKEN)
+    assert saved() == start
+    loads.pop()()  # fails
+    assert saved() == start
+
+    pick(GOOD)
+    assert saved() == start
+    loads.pop()()
+    assert saved() == GOOD
+    assert app.controller.detector.path == GOOD
+
+
+def test_the_last_picked_model_wins_over_a_slower_load(qapp, tmp_path, monkeypatch):
+    app, pick, loads, saved = _app_with_models(tmp_path, monkeypatch)
+    start = app._model_path
+    pick(GOOD)
+    pick(start)  # changed his mind while GOOD still loads
+    good, back = loads
+    back()
+    good()
+    assert app.controller.detector.path == start
+    assert saved() == start
+
+
+def test_new_champion_note_names_the_training_button(qapp, tmp_path, monkeypatch):
+    import leaguemap.training.champions as champions
+
+    app = _make_app(tmp_path, monkeypatch)
+    app._model_classes = ["Ahri"]
+    monkeypatch.setattr(champions, "current_champion_keys", lambda: ["Ahri", "Zaahen"])
+    app._check_model_updates()
+    assert app.control_panel.training_btn.text() in app.control_panel.update_note.text()
+
+
+def test_stop_waits_for_a_tick_stuck_in_the_game_api_timeout(qapp, tmp_path, monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from leaguemap.worker import PerceptionWorker
+
+    app = _make_app(tmp_path, monkeypatch)
+    ticking = []
+    slow = SimpleNamespace(geometry=None, tick=lambda: (ticking.append(1), time.sleep(2.0)))
+    worker = app._worker = PerceptionWorker(slow, lambda: 8, lambda: True)
+    worker.start()
+    try:
+        while not ticking:
+            time.sleep(0.01)
+        app.stop()
+        assert not worker.isRunning()  # destroying a running QThread aborts the process
+    finally:
+        worker.wait()

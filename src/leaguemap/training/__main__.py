@@ -6,8 +6,8 @@
 - train    : fine-tune (warm start) on a dataset
 - update   : full auto flow — check, try an updated upstream model, else retrain
 
-`pull` is the fast path (update_model.bat): it just grabs the author's latest weights.
-`update` (retrain.bat) is the thorough path: if the published model still lacks the
+`pull` is the fast path: it just grabs the author's latest weights.
+`update` is the thorough path: if the published model still lacks the
 newest champions it trains a fresh one locally, warm-started from the current weights.
 """
 from __future__ import annotations
@@ -18,7 +18,9 @@ import os
 import shutil
 from pathlib import Path
 
+from ..paths import TypedPath, enter_project_root
 from . import DEFAULT_EPOCHS, DEFAULT_NUM_IMAGES, DEFAULT_PATIENCE  # shared, validated defaults
+from . import MODEL_NAME_HINT, valid_model_name
 
 
 def local_work_dir() -> Path:
@@ -33,25 +35,19 @@ def local_work_dir() -> Path:
 DEFAULT_REPO = "boboyes/leagueoflegends-minimap-detection"
 MODELS_DIR = "data/models/boboyes"
 DEFAULT_MODEL = f"{MODELS_DIR}/yolo11s-minimap.pt"
-BASE_MAP = "reference/DeeperLeague/assets/lolmap.png"
+BASE_MAP = "assets/lolmap.png"
 SYNTH_DIR = str(local_work_dir() / "datasets" / "synthetic")
 
 
-def _hf_fetch(repo: str, filename: str, dest_dir=None) -> Path:
-    """Download `filename` from HF into local_work_dir(), optionally copying it to dest_dir.
+def _hf_fetch(repo: str, filename: str) -> Path:
+    """Download `filename` from HF into local_work_dir().
 
     huggingface_hub file-locks inside local_dir, and on Windows msvcrt.locking
     fails (EINVAL) on the \\\\wsl.localhost share the checkout lives on — so the
     download itself must land on local disk; only the finished file is copied over."""
     from huggingface_hub import hf_hub_download
 
-    path = Path(hf_hub_download(repo, filename, local_dir=str(local_work_dir() / "hf" / repo)))
-    if dest_dir is None:
-        return path
-    dest = Path(dest_dir) / filename
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(path, dest)
-    return dest
+    return Path(hf_hub_download(repo, filename, local_dir=str(local_work_dir() / "hf" / repo)))
 
 
 def _print_regression(report: dict) -> None:
@@ -121,14 +117,14 @@ def _coverage_report(model_path) -> list[str]:
     return missing
 
 
-def _install_model(src, name=None) -> Path:
-    """Copy a model into the app's default models dir so it's used without --model.
+def _install_model(src, name=None, models_dir=None) -> Path:
+    """Copy a model into models_dir, by default the app's so it's used without --model.
 
     The first time it overwrites a stock file it keeps a one-time backup at
     <name>.orig.pt — the .pt suffix stays last so YOLO can still load the backup
     (for the model dropdown and `training compare`)."""
     src = Path(src)
-    dst = Path(MODELS_DIR) / (name or src.name)
+    dst = Path(models_dir or MODELS_DIR) / (name or src.name)
     dst.parent.mkdir(parents=True, exist_ok=True)
     backup = dst.with_suffix(".orig.pt")
     if dst.exists() and not backup.exists():
@@ -139,28 +135,42 @@ def _install_model(src, name=None) -> Path:
 
 
 def _pull(args) -> int:
-    """Download the newest published model(s) from the public HF repo. Never trains."""
+    """Download the newest published model(s) from the public HF repo. Never trains.
+
+    Each file is installed only once it loads, so a bad download never replaces a
+    working model."""
+    from .champions import model_champion_keys
+
     dest = Path(args.dest)
     dest.mkdir(parents=True, exist_ok=True)
 
     # Default to refreshing whatever .pt files are already here (the app uses yolo11s).
-    files = args.files or sorted(p.name for p in dest.glob("*.pt")) or [
+    files = args.files or sorted(
+        p.name for p in dest.glob("*.pt") if not p.name.endswith(".orig.pt")  # our own backups
+    ) or [
         "yolo11n-minimap.pt",
         "yolo11s-minimap.pt",
     ]
     print(f"Pulling newest model(s) from {args.repo}: {files}")
 
     pulled: list[Path] = []
+    broken: list[str] = []
     for fname in files:
         try:
-            path = _hf_fetch(args.repo, fname, dest)
-            pulled.append(Path(path))
-            print(f"  [ok]   {fname} -> {path}")
+            path = _hf_fetch(args.repo, fname)
+            try:
+                model_champion_keys(path)
+            except Exception as exc:
+                broken.append(fname)
+                raise RuntimeError(f"not installed, the downloaded file doesn't load: {exc}") from exc
+            pulled.append(_install_model(path, fname, dest))
+            print(f"  [ok]   {fname} -> {pulled[-1]}")
         except Exception as exc:
             print(f"  [fail] {fname}: {exc}")
 
     if not pulled:
-        print("No model files were pulled. Check the internet connection and the repo name.")
+        if not broken:
+            print("No model files were pulled. Check the internet connection and the repo name.")
         return 1
 
     print("Champion coverage of the pulled model(s):")
@@ -175,10 +185,11 @@ def _pull(args) -> int:
     if still_missing:
         print(
             "\nThe newest PUBLISHED model still does not include the champion(s) above.\n"
-            "Pulling cannot add them -- only retraining can. Run retrain.bat (needs the GPU) to add them."
+            "Pulling cannot add them -- only retraining can. Run "
+            "`python -m leaguemap.training update` (needs the GPU) to add them."
         )
     print(f"\nDone. The app loads {DEFAULT_MODEL} by default, so just start LeagueMap normally.")
-    return 0
+    return 1 if broken else 0
 
 
 def _update(args, run) -> int:
@@ -214,7 +225,8 @@ def _update(args, run) -> int:
     if args.no_retrain:
         print(
             "No published model covers the new champion(s) yet, and --no-retrain was set.\n"
-            "Nothing was trained. Use update_model.bat to just pull, or re-run without --no-retrain."
+            "Nothing was trained. Run `python -m leaguemap.training pull` to just get the newest\n"
+            "published model, or re-run without --no-retrain."
         )
         return 0
 
@@ -268,6 +280,10 @@ def _make(args, run) -> int:
     from .champions import current_champion_keys
     from .synth import generate_dataset
     from .train import train
+
+    if not valid_model_name(args.name):
+        print(f"Invalid --name {args.name!r}. {MODEL_NAME_HINT}")
+        return 1
 
     current = current_champion_keys()
 
@@ -327,35 +343,35 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("check", help="list champions the model is missing")
-    c.add_argument("--model", default=DEFAULT_MODEL)
+    c.add_argument("--model", default=DEFAULT_MODEL, action=TypedPath)
 
     pl = sub.add_parser("pull", help="download the newest published model (no training)")
     pl.add_argument("--repo", default=DEFAULT_REPO)
-    pl.add_argument("--dest", default=MODELS_DIR)
+    pl.add_argument("--dest", default=MODELS_DIR, action=TypedPath)
     pl.add_argument("--files", nargs="*", default=None, help="specific .pt files (default: refresh existing)")
 
     g = sub.add_parser("generate", help="build a synthetic dataset")
-    g.add_argument("--out", default=SYNTH_DIR)
+    g.add_argument("--out", default=SYNTH_DIR, action=TypedPath)
     g.add_argument("-n", "--num", type=int, default=DEFAULT_NUM_IMAGES)
-    g.add_argument("--base", default=BASE_MAP)
+    g.add_argument("--base", default=BASE_MAP, action=TypedPath)
 
     t = sub.add_parser("train", help="fine-tune on a dataset")
-    t.add_argument("--data", required=True)
-    t.add_argument("--weights", default=DEFAULT_MODEL)
+    t.add_argument("--data", required=True, action=TypedPath)
+    t.add_argument("--weights", default=DEFAULT_MODEL, action=TypedPath)
     t.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
 
     cp = sub.add_parser("compare", help="old vs new model on shared champions (regression check)")
-    cp.add_argument("--old", default=DEFAULT_MODEL.replace(".pt", ".orig.pt"))
-    cp.add_argument("--new", default=DEFAULT_MODEL)
+    cp.add_argument("--old", default=DEFAULT_MODEL.replace(".pt", ".orig.pt"), action=TypedPath)
+    cp.add_argument("--new", default=DEFAULT_MODEL, action=TypedPath)
     cp.add_argument("-n", "--num", type=int, default=2000)
-    cp.add_argument("--base", default=BASE_MAP)
+    cp.add_argument("--base", default=BASE_MAP, action=TypedPath)
 
     u = sub.add_parser("update", help="auto: check -> pull upstream or retrain")
-    u.add_argument("--model", default=DEFAULT_MODEL)
+    u.add_argument("--model", default=DEFAULT_MODEL, action=TypedPath)
     u.add_argument("--repo", default=DEFAULT_REPO)
     u.add_argument("-n", "--num", type=int, default=DEFAULT_NUM_IMAGES)
     u.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
-    u.add_argument("--base", default=BASE_MAP)
+    u.add_argument("--base", default=BASE_MAP, action=TypedPath)
     u.add_argument(
         "--no-retrain",
         action="store_true",
@@ -369,13 +385,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     m = sub.add_parser("make", help="make/retrain a NAMED model with custom parameters")
     m.add_argument("--name", required=True, help="output model name (saved to data/models/<name>/)")
-    m.add_argument("--weights", default=DEFAULT_MODEL, help="base model to warm-start from, or 'latest'")
+    m.add_argument("--weights", default=DEFAULT_MODEL, action=TypedPath,
+                   help="base model to warm-start from, or 'latest'")
     m.add_argument("--repo", default=DEFAULT_REPO)
     m.add_argument("-n", "--num", type=int, default=DEFAULT_NUM_IMAGES)
     m.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
     m.add_argument("--patience", type=int, default=DEFAULT_PATIENCE)
     m.add_argument("--no-badges", action="store_true", help="disable level-badge augmentation")
-    m.add_argument("--base-map", default=BASE_MAP)
+    m.add_argument("--base-map", default=BASE_MAP, action=TypedPath)
     m.add_argument("--set-default", action="store_true", help="make it the app's active model if the gate passes")
     m.add_argument("--force", action="store_true", help="set as default even if it regresses on shared champions")
     return p
@@ -439,4 +456,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    enter_project_root()
     raise SystemExit(main())

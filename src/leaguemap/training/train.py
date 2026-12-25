@@ -20,7 +20,7 @@ class _MinDeltaStopper:
     affects which checkpoint is kept (the trainer selects best.pt itself)."""
 
     def __init__(self, patience: int, min_delta: float) -> None:
-        self.patience = patience
+        self.patience = patience or float("inf")  # 0 = never stop, as in ultralytics
         self.min_delta = min_delta
         self.best = None
         self.best_epoch = 0

@@ -28,7 +28,7 @@ from PySide6.QtWidgets import QApplication
 from . import window_locator
 from .worker import PerceptionWorker
 from .app_config import available_models, load_config, save_config
-from .calibration import MinimapGeometry
+from .calibration import MinimapGeometry, load_calibration
 from .callouts import CalloutEngine, CalloutSettings
 from .control_panel import ControlPanel
 from .controller import Controller, players_of
@@ -189,9 +189,12 @@ class LeagueMapApp:
         debug: bool = False,
         model_path: str | None = None,
         announcer=None,
+        track_everyone: bool = False,
     ) -> None:
         self.calibration_path = Path(calibration_path)
-        self._model_path = str(model_path) if model_path else None
+        self._model_path = str(model_path) if model_path else None  # the loaded model
+        self._chosen_model = self._model_path  # the dropdown's choice, maybe still loading
+        self._track_everyone = track_everyone
         self.control_panel = ControlPanel()
         self.map_window = MapWindow(background_path, icon_provider=icon_provider)
         self.controller = Controller(
@@ -290,7 +293,12 @@ class LeagueMapApp:
         else:
             if not self.map_window.isVisible():
                 self.map_window.show()  # a game is on — bring the map back
-            self.control_panel.set_roster(roster, self._cfg.get("tracked_roles"))
+            everyone = {unit_key(roster.label_of(p), p.champion_key) for p in roster.players}
+            self.control_panel.set_roster(
+                roster,
+                self._cfg.get("tracked_roles"),
+                checked=everyone if self._track_everyone else None,
+            )
             self.log.info("game roster loaded: %s", [p.champion_key for p in roster.players])
             # A fresh speech engine per game: winrt binds the Windows default audio
             # output when the engine is created, and the user may have switched since.
@@ -323,17 +331,18 @@ class LeagueMapApp:
         self.log.info("roster updated mid-game: %s", [p.champion_key for p in roster.players])
 
     def _on_selection_changed(self) -> None:
-        # Remember which *roles* are tracked so they carry to the next game.
-        if self.control_panel.has_roster():
+        # Remember which *roles* are tracked so they carry to the next game. Not with
+        # everyone ticked from the start: those ticks aren't the user's choice.
+        if self.control_panel.has_roster() and not self._track_everyone:
             self._cfg["tracked_roles"] = sorted(self.control_panel.tracked_roles())
 
     def _on_model_changed(self) -> None:
-        """Load the chosen checkpoint off the GUI thread, then swap it in."""
+        """Load the chosen checkpoint off the GUI thread, then swap it in. It counts
+        as the app's model (and is saved) only once loaded: a broken file isn't kept."""
         path = self.control_panel.selected_model()
-        if not path or path == self._model_path:
+        if not path or path == self._chosen_model:
             return
-        self._model_path = path
-        self._cfg["model_path"] = path
+        self._chosen_model = path
         self._set_status(f"Loading model {path}…")
 
         conf = getattr(self.controller.detector, "conf", 0.45)
@@ -343,7 +352,10 @@ class LeagueMapApp:
                 from .detector import Detector
 
                 det = Detector(path, conf=conf)
+                if path != self._chosen_model:
+                    return  # another model was chosen while this one loaded
                 self.controller.set_detector(det)
+                self._model_path = self._cfg["model_path"] = path
                 self._model_classes = sorted(det.model.names.values())
                 self.log.info(
                     "model switched -> %s (%d classes, device=%s)",
@@ -514,7 +526,9 @@ class LeagueMapApp:
     def stop(self) -> None:
         if self._worker is not None and self._worker.isRunning():
             self._worker.stop()
-            self._worker.wait(1000)
+            # A tick can sit in the game API's 2 s timeout, and destroying a thread
+            # that still runs aborts the process.
+            self._worker.wait(5000)
             self.log.info("perception worker stopped")
 
     def _shutdown(self) -> None:
@@ -597,7 +611,7 @@ class LeagueMapApp:
         if missing:
             self.log.info("model missing %d champion(s): %s", len(missing), missing)
             self.control_panel.update_note_ready.emit(
-                f"ℹ {len(missing)} new champion(s) not in model — click Retrain… to update it"
+                f"ℹ {len(missing)} new champion(s) not in model — click Training… to update it"
             )
 
     def show(self) -> None:
@@ -609,27 +623,41 @@ class LeagueMapApp:
         threading.Thread(target=self._check_model_updates, daemon=True).start()
 
 
+def _load_detector(model_path, fallback_model=None, **kwargs):
+    """(detector, its path): model_path, or fallback_model if that doesn't load."""
+    from .detector import Detector
+
+    try:
+        return Detector(model_path, **kwargs), str(model_path)
+    except Exception as exc:
+        if fallback_model is None or str(fallback_model) == str(model_path):
+            raise
+        get_logger("app").warning("model %s doesn't load, using %s: %s", model_path, fallback_model, exc)
+        return Detector(fallback_model, **kwargs), str(fallback_model)
+
+
 def build_live_app(
     model_path,
     calibration_path=DEFAULT_CALIBRATION,
     background_path: str | None = None,
     debug: bool = False,
     fast: bool = False,
+    fallback_model: str | None = None,
 ) -> LeagueMapApp:
     from .capture import BetterCamCaptureSource, MSSCaptureSource, SnapshotCapture
-    from .detector import Detector
     from .gamestate import make_client, read_game
 
     log = get_logger("live")
     calibration_path = Path(calibration_path)
-    geometry = MinimapGeometry.load(calibration_path) if calibration_path.exists() else None
+    geometry = load_calibration(calibration_path)
     log.info(
         "live app: model=%s calibrated=%s rect=%s",
         model_path,
         geometry is not None,
         geometry.capture_rect() if geometry else None,
     )
-    detector = Detector(model_path, conf=0.45)  # higher conf + roster mask -> safer (fewer misclassifications)
+    # higher conf + roster mask -> safer (fewer misclassifications)
+    detector, model_path = _load_detector(model_path, fallback_model, conf=0.45)
     client = make_client()
     conn = {"in": False, "warned": False}
 
@@ -684,14 +712,15 @@ def build_live_app(
         background_path=background_path,
         calibration_path=calibration_path,
         debug=debug,
-        model_path=str(model_path),
+        model_path=model_path,
     )
 
 
 def _dev_roster() -> Roster:
-    """A fake 5v5 whose champions match what the dev sample frame contains."""
-    enemies = ["Amumu", "Aatrox", "Sivir", "Vladimir", "Kled"]
-    allies = ["Gwen", "Corki", "Heimerdinger", "Ahri", "Lux"]
+    """A fake 5v5 matching the dev sample frame, where Gwen and Aatrox have a red
+    (enemy) ring and Kled, Amumu, Vladimir and Sivir a blue one. The rest isn't on it."""
+    enemies = ["Gwen", "Aatrox", "Ahri", "Corki", "Lux"]
+    allies = ["Kled", "Amumu", "Vladimir", "Sivir", "Heimerdinger"]
     roles = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"]
     players = [PlayerEntry(k, k, "CHAOS", f"E{i}", position=roles[i]) for i, k in enumerate(enemies)]
     players += [
@@ -702,17 +731,22 @@ def _dev_roster() -> Roster:
 
 
 def build_dev_app(
-    model_path, sample_path, background_path: str | None = None, debug: bool = False
+    model_path,
+    sample_path,
+    background_path: str | None = None,
+    debug: bool = False,
+    fallback_model: str | None = None,
 ) -> LeagueMapApp:
     import cv2
 
     from .capture import ImageCaptureSource
-    from .detector import Detector
 
     sample = cv2.imread(str(sample_path))
+    if sample is None:
+        raise FileNotFoundError(f"can't read the sample image {sample_path}")
     h, w = sample.shape[:2]
     geometry = MinimapGeometry([(0, 0), (w, 0), (w, h), (0, h)], canonical_size=256)
-    detector = Detector(model_path)
+    detector, model_path = _load_detector(model_path, fallback_model)
     roster = _dev_roster()
     clock = {"t": 300.0}
 
@@ -733,5 +767,6 @@ def build_dev_app(
         background_path=background_path,
         calibration_path=DEFAULT_CALIBRATION,
         debug=debug,
-        model_path=str(model_path),
+        model_path=model_path,
+        track_everyone=True,  # the sample shows allies too
     )
