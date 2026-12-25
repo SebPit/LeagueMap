@@ -1,4 +1,2 @@
-# grab.ps1 may run over \\wsl.localhost, so keep CRLF endings.
-*.ps1 text eol=crlf
 # The WSL-side installer must stay LF even on a Windows checkout.
 *.sh text eol=lf

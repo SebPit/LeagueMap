@@ -15,11 +15,9 @@ data/config.json
 data/calibration/
 data/leaguemap.log
 data/training.log
-data/screen_full.png
 data/snapshots/
 
-# Stray Ultralytics auto-downloads in the repo root (AMP check pulls e.g. yolo*.pt);
-# the real detector weights under data/models/boboyes/ are still committed.
+# Ultralytics downloads into the repo root (its AMP check pulls e.g. yolo*.pt)
 /*.pt
 runs/
 datasets/
@@ -42,10 +40,7 @@ Thumbs.db
 # Retrain console log (runtime artifact)
 data/retrain_run*.log
 
-# Local scratch validation renders + extra third-party reference clones (each
-# has its own .git). The committed base map lives under reference/DeeperLeague.
+# Local scratch renders and third-party reference clones
 data/validation/
-reference/DeepestLeague/
-reference/LOL_Minimap_Tracker/
-reference/ROFL/
+reference/
 data/finalize.log

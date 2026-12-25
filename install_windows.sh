@@ -10,9 +10,9 @@
 set -euo pipefail
 
 CHECKOUT_WSL="$(cd "$(dirname "$0")" && pwd)"
-DISTRO="${WSL_DISTRO_NAME:?run this inside WSL}"
-# WSL path -> the \\wsl.localhost UNC path Windows uses to reach it.
-CHECKOUT_UNC="\\\\wsl.localhost\\${DISTRO}${CHECKOUT_WSL//\//\\}"
+: "${WSL_DISTRO_NAME:?run this inside WSL}"
+# The path Windows uses to reach the checkout: \\wsl.localhost\..., or C:\... under /mnt/c.
+CHECKOUT_UNC="$(wslpath -w "$CHECKOUT_WSL")"
 
 USERPROFILE_WIN="$(powershell.exe -NoProfile -Command '$env:USERPROFILE' | tr -d '\r')"
 USERPROFILE_WSL="$(wslpath "$USERPROFILE_WIN")"
@@ -23,7 +23,7 @@ PYW="${APPDIR_WSL}/venv/Scripts/pythonw.exe"
 PY="${APPDIR_WSL}/venv/Scripts/python.exe"
 
 mkdir -p "$APPDIR_WSL"
-echo "Checkout (UNC): $CHECKOUT_UNC"
+echo "Checkout:       $CHECKOUT_UNC"
 echo "App dir:        $APPDIR_WIN"
 
 # --- 1. Windows venv (Windows Python + CUDA torch) --------------------------
@@ -31,12 +31,12 @@ if [ ! -f "$PY" ]; then
   echo "=== Creating Windows venv at $VENV_WIN ==="
   WINPY="$(powershell.exe -NoProfile -Command '(Get-Command python).Source' | tr -d '\r')"
   [ -n "$WINPY" ] || { echo "Windows 'python' not found on PATH — install Python 3.11-3.13 first."; exit 1; }
-  "$WINPY" -m venv "$VENV_WIN"
+  "$(wslpath "$WINPY")" -m venv "$VENV_WIN"
   "$PY" -m pip install --upgrade pip
   echo "=== Installing PyTorch (CUDA 12.8) ==="
   "$PY" -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
   echo "=== Installing the rest ==="
-  "$PY" -m pip install -r "${CHECKOUT_WSL}/requirements-windows.txt"
+  "$PY" -m pip install -r "${CHECKOUT_UNC}\\requirements-windows.txt"
 else
   echo "venv already present — skipping (delete $APPDIR_WSL/venv to rebuild)."
 fi
@@ -68,7 +68,9 @@ powershell.exe -NoProfile -Command "
   Write-Output ('Desktop shortcut -> ' + \$lnk.TargetPath + ' ' + \$lnk.Arguments)
 " | tr -d '\r'
 
+"$PY" -c "import torch; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())"
+
 echo
 echo "Done. Launch LeagueMap from the desktop shortcut (or:"
 echo "  '${PYW}' '${APPDIR_WIN}\\launch.py'  )."
-echo "Model updates: use the Retrain… button inside the app."
+echo "New champions: use the Training… button inside the app."

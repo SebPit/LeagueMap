@@ -1,7 +1,7 @@
 [project]
 name = "leaguemap"
 version = "0.1.0"
-description = "Live League of Legends minimap perception: read champion positions + game clock off the player's own minimap in real time."
+description = "Reads your own League of Legends minimap and shows last-seen champion positions in a separate window, with optional voice callouts."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -10,18 +10,21 @@ dependencies = [
     "opencv-python>=4.9",
     "pillow>=10.0",
     "httpx>=0.27",
-    "pydantic>=2.6",
     "huggingface-hub>=0.23",
-    # ML / detection (torch installed separately from the cu128 index for Blackwell GPUs)
-    "ultralytics>=8.3",
-    "supervision>=0.22",
+    "pyside6>=6.6",
+    "mss>=9.0",
+    "psutil>=5.9",
+    # Pulls in torch. For a CUDA build, install torch first (see README.md).
+    "ultralytics>=8.4.68",
 ]
 
 [project.optional-dependencies]
-# Live capture on Windows (DXGI). On WSL/Linux dev we use mss instead.
-windows = ["bettercam>=1.0"]
-gui = ["pyside6>=6.6", "pygetwindow>=0.0.9"]
-dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.5", "mss>=9.0"]
+# Foreground-window detection, and DXGI capture for --fast.
+windows = ["pygetwindow>=0.0.9", "bettercam>=1.0"]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.5"]
+
+[project.urls]
+Repository = "https://github.com/SebPit/LeagueMap"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -38,3 +41,6 @@ pythonpath = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
