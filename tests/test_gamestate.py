@@ -267,3 +267,13 @@ def test_game_api_request_never_goes_to_a_proxy(monkeypatch):
         proxy.setblocking(False)
         with pytest.raises(BlockingIOError):  # nobody connected to the proxy
             proxy.accept()
+
+
+def test_a_payload_without_an_own_player_has_no_own_team():
+    # What the API is said to answer for a spectator; the players are all there.
+    players = [
+        {"rawChampionName": "game_character_displayname_Ahri", "summonerName": "E", "team": "CHAOS"}
+    ]
+    for active in ({"error": "Spectator mode doesn't currently support this feature"}, {}):
+        roster = parse_roster({"activePlayer": active, "allPlayers": players})
+        assert roster.active_team is None and len(roster.players) == 1

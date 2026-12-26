@@ -9,6 +9,7 @@ import types
 from pathlib import Path
 
 import pytest
+import yaml
 from PIL import Image
 
 from leaguemap.icons import ChampionIcons
@@ -126,6 +127,23 @@ def test_generated_dataset_has_disjoint_train_and_val_splits(tmp_path):
             assert label.exists()
 
 
+@pytest.mark.parametrize("user", ["José", "Łukasz", "a #1", "Sean O'Brien", "\U0001F3AE"])
+def test_data_yaml_names_a_folder_of_any_name(tmp_path, monkeypatch, user):
+    """Windows writes text files in its own code page by default, but ultralytics reads
+    this one as UTF-8 and skips what isn't: it then looked for the images in C:/Users/Jos."""
+    base = tmp_path / "map.png"
+    Image.new("RGB", (128, 128), (20, 60, 20)).save(base)
+    icons = ChampionIcons(cache_dir=tmp_path / "icons", fetch=_fake_fetch)
+    monkeypatch.setattr(io, "text_encoding", lambda encoding, *a: encoding or "cp1252")
+
+    out = generate_dataset(
+        tmp_path / user / "ds", 4, ["Ahri", "Locke", "Zaahen"], base_path=base, icons=icons
+    )
+
+    read = (out / "data.yaml").read_bytes().decode("utf-8", errors="ignore")
+    assert yaml.safe_load(read)["path"] == out.resolve().as_posix()
+
+
 def test_regeneration_removes_stale_files_from_previous_runs(tmp_path):
     # A rerun with a different -n (or after a roster change) must not keep old
     # files: same-name leftovers leak between splits (fixed seed) or carry
@@ -164,3 +182,75 @@ def test_generate_rejects_too_few_images_for_a_split(tmp_path):
 
     with pytest.raises(ValueError, match="n_images"):
         generate_dataset(tmp_path / "ds", 1, ["Ahri", "Locke", "Zaahen"], base_path=base, icons=icons)
+
+
+# --- generate_dataset: a champion without an icon would never be learned ------
+
+
+def _labels(dataset):
+    """The class index of every label in the dataset."""
+    return {
+        int(line.split()[0])
+        for path in (dataset / "labels").rglob("*.txt") for line in path.read_text().splitlines()
+    }
+
+
+@pytest.fixture
+def small_dataset(tmp_path, monkeypatch):
+    """generate_dataset() for four champions; `waits` has the pauses between downloads."""
+    import leaguemap.icons as icons_mod
+    import leaguemap.training.synth as synth
+
+    Image.new("RGB", (128, 128), (20, 60, 20)).save(tmp_path / "map.png")
+    waits = []
+    monkeypatch.setattr(synth, "time", types.SimpleNamespace(sleep=waits.append))
+    monkeypatch.setattr(icons_mod, "_ASK_AGAIN_SEC", 0.0)
+
+    def _generate(fetch):
+        icons = ChampionIcons(cache_dir=tmp_path / "icons", fetch=fetch)
+        champions = ["Ahri", "Locke", "Zaahen", "Zed"]
+        return generate_dataset(
+            tmp_path / "ds", 20, champions, base_path=tmp_path / "map.png", icons=icons
+        )
+
+    _generate.waits = waits
+    return _generate
+
+
+def test_an_icon_that_fails_once_is_downloaded_again(small_dataset):
+    failed = []
+
+    def _fetch(url):
+        if url.endswith("Ahri.png") and not failed:
+            failed.append(url)
+            raise ConnectionError("no answer")
+        return _fake_fetch(url)
+
+    dataset = small_dataset(_fetch)
+    assert _labels(dataset) == {0, 1, 2, 3}
+    assert len(small_dataset.waits) == 1
+    # Which images a run gets must not depend on the order of the downloads.
+    images = {p.name: p.read_bytes() for p in dataset.rglob("*.jpg")}
+    again = small_dataset(_fake_fetch)
+    assert images == {p.name: p.read_bytes() for p in again.rglob("*.jpg")}
+
+
+def test_a_champion_without_an_icon_ends_the_run(small_dataset):
+    def _fetch(url):
+        if url.endswith("Zaahen.png"):
+            raise ConnectionError("no answer")
+        return _fake_fetch(url)
+
+    with pytest.raises(RuntimeError) as failed:
+        small_dataset(_fetch)
+    assert str(failed.value) == "no icon for 1 champion(s) (ConnectionError: no answer): ['Zaahen']"
+
+
+def test_without_a_connection_the_checks_use_the_icons_on_disk(small_dataset):
+    """They start hours after the training images were made, with the same champions."""
+    def _offline(url):
+        raise ConnectionError("no answer")
+
+    small_dataset(_fake_fetch)
+    assert _labels(small_dataset(_offline)) == {0, 1, 2, 3}
+    assert small_dataset.waits == []

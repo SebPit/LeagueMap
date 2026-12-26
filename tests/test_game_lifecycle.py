@@ -4,8 +4,11 @@ swap (Viego's possession) is not a new game, and the map window's placement
 (position, maximized, fullscreen) survives restarts."""
 import gc
 import json
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QWidget
 
 from leaguemap.app import apply_placement, window_placement
@@ -138,6 +141,45 @@ def test_map_window_shows_in_game_and_hides_between_games(qapp, tmp_path, monkey
     assert app.map_window.isVisible()
 
 
+def test_a_closed_map_can_be_opened_again_during_a_game(qapp, tmp_path, monkeypatch):
+    app = _make_app(tmp_path, monkeypatch)
+    app.show()
+    button = app.control_panel.map_btn
+    assert not button.isEnabled()  # no game, no map
+
+    app._on_roster(GAME1)
+    app.map_window.close()
+    button.click()
+    assert app.map_window.isVisible()
+
+    app.map_window.setWindowState(Qt.WindowMaximized | Qt.WindowMinimized)
+    button.click()
+    assert not app.map_window.isMinimized() and app.map_window.isMaximized()
+
+    app._on_game_ended()
+    assert not button.isEnabled() and not app.map_window.isVisible()
+
+
+def test_a_map_minimised_in_one_game_opens_in_the_next(qapp, tmp_path, monkeypatch):
+    app = _make_app(tmp_path, monkeypatch)
+    app.show()
+    app._on_roster(GAME1)
+    app.map_window.setWindowState(Qt.WindowMaximized | Qt.WindowMinimized)
+    app._on_game_ended()
+    app._on_roster(GAME2)
+    assert app.map_window.isVisible() and not app.map_window.isMinimized()
+    assert app.map_window.isMaximized()
+
+
+def test_a_map_minimised_during_a_game_stays_minimised(qapp, tmp_path, monkeypatch):
+    app = _make_app(tmp_path, monkeypatch)
+    app.show()
+    app._on_roster(VIEGO_GAME)
+    app.map_window.showMinimized()
+    app._on_roster(VIEGO_POSSESSING)
+    assert app.map_window.isMinimized()
+
+
 def test_tracked_roles_carry_to_the_next_games_roster(qapp, tmp_path, monkeypatch):
     app = _make_app(tmp_path, monkeypatch, cfg={"tracked_roles": ["ENEMY:JUNGLE"]})
     app._on_roster(GAME1)
@@ -151,6 +193,54 @@ def test_tracked_roles_carry_to_the_next_games_roster(qapp, tmp_path, monkeypatc
     app._on_roster(GAME2)
     # same ROLES, this game's champions
     assert app.control_panel.selected_champions() == {"ENEMY:Sett", "ENEMY:Zed"}
+
+
+def _without_positions(roster, smite=()):
+    """The roster as custom and blind-pick games report it; Smite tells the junglers."""
+    return replace(roster, players=tuple(
+        replace(p, position="JUNGLE" if p.champion_key in smite else "") for p in roster.players
+    ))
+
+
+def test_a_game_without_positions_ticks_all_enemies_and_says_so(qapp, tmp_path, monkeypatch):
+    app = _make_app(tmp_path, monkeypatch, cfg={"tracked_roles": ["ENEMY:MIDDLE", "ENEMY:TOP"]})
+    panel = app.control_panel
+    app._on_roster(_without_positions(GAME1))
+    assert panel.selected_champions() == {
+        "ENEMY:Amumu", "ENEMY:Aatrox", "ENEMY:Sivir", "ENEMY:Vladimir", "ENEMY:Kled"
+    }
+    assert not panel.roster_note.isHidden()
+    assert "all enemies" in panel.roster_note.text()
+
+    app._on_game_ended()
+    assert panel.roster_note.isHidden()
+    app._on_roster(GAME2)  # a normal game again
+    assert panel.selected_champions() == {"ENEMY:Garen", "ENEMY:Zed"}
+    assert panel.roster_note.isHidden()
+
+
+@pytest.mark.parametrize("saved", [["ENEMY:MIDDLE", "ENEMY:TOP"], ["ENEMY:JUNGLE"], []])
+def test_ticks_in_a_game_without_positions_leave_the_saved_roles_alone(
+    qapp, tmp_path, monkeypatch, saved
+):
+    app = _make_app(tmp_path, monkeypatch, cfg={"tracked_roles": saved})
+    app._on_roster(_without_positions(GAME1, smite=("Aatrox", "Corki")))
+    app.control_panel.set_champion_checked("ENEMY:Sivir", False)
+    app.control_panel.set_champion_checked("ENEMY:Aatrox", False)
+    app.control_panel.set_champion_checked("ALLY:Corki", True)
+    assert "ALLY:Corki" in app.control_panel.selected_champions()  # it counts in this game
+    app._save_config()
+    assert json.loads((tmp_path / "config.json").read_text())["tracked_roles"] == saved
+    assert "not remembered" in app.control_panel.roster_note.text()
+
+
+def test_the_note_on_missing_positions_survives_a_champion_swap(qapp, tmp_path, monkeypatch):
+    app = _make_app(tmp_path, monkeypatch, cfg={"tracked_roles": ["ENEMY:MIDDLE"]})
+    app._on_roster(_without_positions(VIEGO_GAME))
+    before = app.control_panel.roster_note.text()
+    app._on_roster(_without_positions(VIEGO_POSSESSING))
+    assert not app.control_panel.roster_note.isHidden()
+    assert app.control_panel.roster_note.text() == before
 
 
 def test_ticks_in_dev_mode_leave_the_saved_roles_alone(qapp, tmp_path, monkeypatch):
@@ -212,6 +302,48 @@ def test_same_players_after_a_game_end_are_a_new_game(qapp, tmp_path, monkeypatc
     assert app.control_panel.selected_champions() == {"ENEMY:Viego", "ALLY:Lux"}
 
 
+def _drawn(monkeypatch, window):
+    """The champions the map window really draws."""
+    import leaguemap.map_window as map_mod
+
+    items = []
+    build = map_mod.build_render_items
+    with monkeypatch.context() as m:
+        m.setattr(map_mod, "build_render_items", lambda *a: items.extend(build(*a)) or items)
+        window.grab()
+    return [it.champion_key for it in items]
+
+
+def test_the_status_counts_the_champions_on_the_map(qapp, tmp_path, monkeypatch):
+    from leaguemap.state import Detection, StateManager
+
+    def _seen(*units):
+        return [
+            Detection(k, team, (7000.0, 7000.0), (0.0, 0.0), 0.9)
+            for team, k in (u.split(":") for u in units)
+        ]
+
+    app = _make_app(tmp_path, monkeypatch, cfg={"max_age": 30})  # enemies ticked
+    app._on_roster(GAME1)
+    state = StateManager()
+
+    def _status_after(detections, game_time):
+        app._on_world_state(state.update(detections, game_time), set(), 60.0)
+        return app.control_panel.status.text()
+
+    # The user's own team isn't ticked, so it isn't on the map.
+    allies = _seen("ALLY:Gwen", "ALLY:Corki", "ALLY:Ahri", "ALLY:Lux")
+    assert "(0 on map)" in _status_after(allies, 100.0)
+    assert _drawn(monkeypatch, app.map_window) == []
+
+    assert "(1 on map)" in _status_after(allies + _seen("ENEMY:Aatrox"), 101.0)
+    # He walks into the fog: still on the map, until "Hide after" removes him.
+    assert "(1 on map)" in _status_after(allies, 120.0)
+    assert _drawn(monkeypatch, app.map_window) == ["Aatrox"]
+    assert "(0 on map)" in _status_after(allies, 140.0)
+    assert _drawn(monkeypatch, app.map_window) == []
+
+
 def test_window_placement_roundtrip_normal(qapp):
     w = QWidget()
     apply_placement(w, [15, 25, 320, 240], "normal")
@@ -262,7 +394,10 @@ def test_selected_model_persists_to_config(qapp, tmp_path, monkeypatch):
     assert saved["model_path"] == "data/models/boboyes/yolo11s-minimap.pt"
 
     # A later in-app switch also persists.
-    app._model_path = "data/models/custom/best.pt"
+    monkeypatch.setattr(app, "_check_model_updates", lambda: None)
+    app._chosen_model = "data/models/custom/best.pt"
+    app._on_model_loaded(app._chosen_model, SimpleNamespace(
+        device="cpu", model=SimpleNamespace(names={0: "Ahri"})))
     app._save_config()
     saved = json.loads((tmp_path / "config.json").read_text())
     assert saved["model_path"] == "data/models/custom/best.pt"
@@ -329,6 +464,114 @@ def test_the_last_picked_model_wins_over_a_slower_load(qapp, tmp_path, monkeypat
     good()
     assert app.controller.detector.path == start
     assert saved() == start
+
+
+def test_the_status_says_which_model_was_loaded(qapp, tmp_path, monkeypatch):
+    app, pick, loads, _saved = _app_with_models(tmp_path, monkeypatch)
+    pick(GOOD)
+    loads.pop()()
+    assert app.control_panel.status.text() == "Model good/best.pt loaded"
+
+
+def test_a_model_that_does_not_load_is_reported_and_unpicked(qapp, tmp_path, monkeypatch):
+    app, pick, loads, _saved = _app_with_models(tmp_path, monkeypatch)
+    start = app._model_path
+    pick(BROKEN)
+    loads.pop()()
+    text = app.control_panel.status.text()
+    assert "broken/best.pt could not be loaded" in text
+    assert "still using boboyes/yolo11s-minimap.pt" in text
+    assert app.control_panel.selected_model() == start
+    assert loads == []  # going back isn't a new choice: nothing is loaded again
+
+    pick(BROKEN)  # e.g. after replacing the file
+    assert len(loads) == 1
+
+
+def test_a_failed_load_does_not_undo_a_later_pick(qapp, tmp_path, monkeypatch):
+    app, pick, loads, _saved = _app_with_models(tmp_path, monkeypatch)
+    pick(BROKEN)
+    pick(GOOD)
+    broken, _good = loads
+    broken()
+    assert app.control_panel.selected_model() == GOOD
+    assert app.control_panel.status.text().startswith("Loading model")
+
+
+def test_the_tracking_text_leaves_a_result_time_to_be_read(qapp, tmp_path, monkeypatch):
+    # In the demo every frame is tracked, eight times a second.
+    from types import SimpleNamespace
+
+    import leaguemap.app as app_mod
+    from leaguemap.state import WorldState
+
+    now = [1000.0]
+    monkeypatch.setattr(app_mod, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    app, pick, loads, _saved = _app_with_models(tmp_path, monkeypatch)
+    status = app.control_panel.status
+
+    def _frame():
+        app._on_world_state(WorldState(100.0, {}), set(), 60.0)
+        return status.text()
+
+    pick(GOOD)
+    loads.pop()()
+    assert _frame() == "Model good/best.pt loaded"
+    now[0] += 4
+    assert _frame() == "Model good/best.pt loaded"
+    now[0] += 4
+    assert _frame().startswith("In game — tracking")
+
+    pick(BROKEN)
+    loads.pop()()
+    assert "could not be loaded" in _frame()
+    app._set_status("Tab INTO League")  # a pause is news too: shown at once
+    assert status.text() == "Tab INTO League"
+    # Back in the game: the result is gone, so the old text has nothing to wait for.
+    assert _frame().startswith("In game — tracking")
+
+
+def test_the_result_of_a_load_reaches_the_gui_thread(qapp, tmp_path, monkeypatch):
+    import threading
+    import time
+
+    thread = threading.Thread
+    app, pick, _loads, _saved = _app_with_models(tmp_path, monkeypatch)
+    monkeypatch.setattr(threading, "Thread", thread)  # the real one again
+    monkeypatch.setattr(app, "_check_model_updates", lambda: None)
+    said_on = []
+    set_status = app._set_status
+    monkeypatch.setattr(
+        app, "_set_status", lambda t: (said_on.append(threading.current_thread()), set_status(t))
+    )
+    pick(BROKEN)
+    deadline = time.monotonic() + 5
+    while "could not be loaded" not in app.control_panel.status.text():
+        assert time.monotonic() < deadline
+        qapp.processEvents()
+    assert set(said_on) == {threading.main_thread()}
+
+
+def test_the_new_champion_note_follows_the_model(qapp, tmp_path, monkeypatch):
+    import leaguemap.training.champions as champions
+
+    app, pick, loads, _saved = _app_with_models(tmp_path, monkeypatch)
+    start, note = app._model_path, app.control_panel.update_note
+    app._model_classes = ["Ahri", "Zaahen"]
+    monkeypatch.setattr(champions, "current_champion_keys", lambda: ["Ahri", "Zaahen"])
+    app._check_model_updates()
+    assert note.isHidden()
+
+    pick(GOOD)  # it knows Ahri only
+    loads.pop()()
+    loads.pop()()  # the check for new champions
+    assert not note.isHidden() and "1 new champion" in note.text()
+
+    monkeypatch.setattr(champions, "current_champion_keys", lambda: ["Ahri"])
+    pick(start)
+    loads.pop()()
+    loads.pop()()
+    assert note.isHidden()
 
 
 def test_new_champion_note_names_the_training_button(qapp, tmp_path, monkeypatch):

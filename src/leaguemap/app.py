@@ -21,13 +21,20 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
 from . import window_locator
 from .worker import PerceptionWorker
-from .app_config import available_models, load_config, save_config
+from .app_config import (
+    available_models,
+    listed_model,
+    load_config,
+    model_display_label,
+    save_config,
+    save_model_choice,
+)
 from .calibration import MinimapGeometry, load_calibration
 from .callouts import CalloutEngine, CalloutSettings
 from .control_panel import ControlPanel
@@ -37,11 +44,27 @@ from .icons import ChampionIcons
 from .log_console import LogConsole
 from .logsetup import get_logger, setup_logging
 from .map_window import MapWindow
+from .tracking import has_positions
+from .training.console import (
+    FROM_NEXT_START,
+    log_closed_run,
+    log_end,
+    no_result,
+    result_after,
+)
+from .view import shown_sightings
 from .voice import SAMPLE_LINE, VoiceAnnouncer
 
 DEFAULT_CALIBRATION = Path("data/calibration/minimap.json")
 LOG_FILE = Path("data/leaguemap.log")
 CONFIG_FILE = Path("data/config.json")
+
+# How long a result stays up to be read, before the state of League and the game is back.
+_RESULT_SEC = 6.0
+
+# Champion icons that could not be loaded: how often, and after how long, to try again
+# during a game (ten minutes in all).
+_ICON_TRIES, _ICON_WAIT_SEC = 21, 30.0
 
 # A restored window must have at least this many px on some screen in both
 # axes, or it can be neither seen nor grabbed by its title bar.
@@ -60,10 +83,12 @@ def console_python(python_exe) -> str:
     return exe
 
 
-def training_make_argv(python_exe, opts: dict) -> list[str]:
-    """Console-python argv for `leaguemap.training make` from dialog options."""
+def training_make_argv(python_exe, opts: dict, own_console: bool = False) -> list[str]:
+    """Console-python argv for `leaguemap.training make` from dialog options. With
+    own_console, a window opened just for this run stays open at its end."""
+    module = "leaguemap.training.console" if own_console else "leaguemap.training"
     argv = [
-        console_python(python_exe), "-m", "leaguemap.training", "make",
+        console_python(python_exe), "-m", module, "make",
         "--name", str(opts["name"]),
         "--weights", str(opts["base"]),
         "--num", str(opts["num"]),
@@ -76,6 +101,8 @@ def training_make_argv(python_exe, opts: dict) -> list[str]:
         argv.append("--set-default")
     if opts["force"]:
         argv.append("--force")
+    if opts.get("overwrite"):
+        argv.append("--overwrite")
     return argv
 
 
@@ -99,8 +126,6 @@ def window_placement(widget) -> tuple[list[int], str]:
 
 def apply_placement(widget, rect, state: str) -> None:
     """Restore a window_placement() result (without showing the widget)."""
-    from PySide6.QtCore import Qt
-
     if rect:
         widget.setGeometry(*rect)
     if state == "maximized":
@@ -149,16 +174,25 @@ def make_icon_provider(icons: ChampionIcons):
     """
     from PySide6.QtGui import QPixmap
 
-    paths: dict[str, str | None] = {}
+    paths: dict[str, str] = {}
     pixmaps: dict[str, QPixmap] = {}
 
     def prefetch(keys):  # background thread
-        for k in keys:
-            if k not in paths:
-                try:
-                    paths[k] = str(icons.icon_path(k))
-                except Exception:
-                    paths[k] = None
+        # Without its icon a champion is a dot without a name, so keep trying.
+        for attempt in range(_ICON_TRIES):
+            if attempt:
+                time.sleep(_ICON_WAIT_SEC)
+            for k in keys:
+                if k not in paths:
+                    try:
+                        paths[k] = str(icons.icon_path(k))
+                    except Exception as exc:
+                        error = f"{type(exc).__name__}: {exc}"
+            missing = [k for k in keys if k not in paths]
+            if not missing:
+                return
+            if not attempt:
+                get_logger("app").warning("no icons yet for %s (%s)", missing, error)
 
     def provider(key: str):  # GUI thread, no network
         if key in pixmaps:
@@ -191,9 +225,11 @@ class LeagueMapApp:
         announcer=None,
         track_everyone: bool = False,
     ) -> None:
-        self.calibration_path = Path(calibration_path)
-        self._model_path = str(model_path) if model_path else None  # the loaded model
+        self.calibration_path = Path(calibration_path) if calibration_path else None
+        # The loaded model, as the Model dropdown and the Training dialog list it.
+        self._model_path = listed_model(model_path, available_models()) if model_path else None
         self._chosen_model = self._model_path  # the dropdown's choice, maybe still loading
+        self._load_note = ""  # a training result, shown with the outcome of loading its model
         self._track_everyone = track_everyone
         self.control_panel = ControlPanel()
         self.map_window = MapWindow(background_path, icon_provider=icon_provider)
@@ -210,6 +246,11 @@ class LeagueMapApp:
         self._league_running = league_running or window_locator.league_running
         self._capture_gate = capture_gate
         self._last_ws_at = 0.0
+        self._state = self.control_panel.status.text()  # what _set_state() was last told
+        self._result_until = 0.0
+        self._result_timer = QTimer(self.control_panel)
+        self._result_timer.setSingleShot(True)
+        self._result_timer.timeout.connect(lambda: self._set_status(self._state))
         self._roster = None    # the current game's roster, and
         self._players = None   # its players: same players + new champions = a swap
         # Speaks the callouts; creates its speech engine lazily (needs the
@@ -218,7 +259,6 @@ class LeagueMapApp:
 
         # Snapshot the model's classes once now (before the loop runs) so the
         # update check never touches the live model during inference.
-        self._update_checked = False
         try:
             self._model_classes = sorted(self.controller.detector.model.names.values())
         except Exception:
@@ -232,6 +272,7 @@ class LeagueMapApp:
         self.log.info("LeagueMap started (debug=%s, calibrated=%s)", debug, geometry is not None)
 
         self._cfg = load_config(CONFIG_FILE)
+        self._remember_model()
         self.control_panel.set_max_age(self._cfg["max_age"])
         self.control_panel.set_update_hz(self._cfg["update_hz"])
         self.control_panel.populate_screens(QGuiApplication.screens())
@@ -240,6 +281,9 @@ class LeagueMapApp:
         self.control_panel.set_heading_mode(self._cfg.get("heading_mode", "smoothed"))
         self.map_window.set_heading_mode(self.control_panel.heading_mode())
         QApplication.instance().aboutToQuit.connect(self._shutdown)
+        # Not only with the last window: an open map would keep the app running, and
+        # out of sight once it hides at the end of the game.
+        self.control_panel.closed.connect(QApplication.instance().quit)
 
         # Voice callouts. Settings go through the panel first so the rules and
         # the voice use the values its controls hold (clamped to their ranges).
@@ -257,22 +301,26 @@ class LeagueMapApp:
         if not self.announcer.available():  # logs why (once)
             self.control_panel.set_voice_available(False)
 
-        models = available_models()
-        if self._model_path and self._model_path not in models:
-            models.insert(0, self._model_path)
-        self.control_panel.set_models(models, self._model_path)
+        self._list_models()
 
         self.control_panel.calibrate_clicked.connect(self.calibrate)
+        if self.calibration_path is None:  # the demo: it must not replace the real one
+            self.control_panel.calibrate_btn.setEnabled(False)
+            self.control_panel.calibrate_btn.setToolTip("Not needed in the demo.")
         self.control_panel.debug_clicked.connect(self._show_console)
+        self.control_panel.show_map_clicked.connect(self._show_map)
         self.control_panel.selection_changed.connect(self._on_selection_changed)
         self.control_panel.heading_mode_changed.connect(self._on_heading_mode_changed)
         self.control_panel.model_changed.connect(self._on_model_changed)
+        self.control_panel.model_loaded.connect(self._on_model_loaded)
         self.control_panel.training_clicked.connect(self._on_training_clicked)
         self.control_panel.voice_settings_changed.connect(self._on_voice_settings_changed)
         self.control_panel.voice_test_clicked.connect(self._on_voice_test_clicked)
 
         self._icon_prefetch = getattr(icon_provider, "prefetch", None)
         self._retrain_proc = None
+        self._retrain_name = ""
+        self._retrain_log_start = 0  # its result is in the training log after this
         self._worker: PerceptionWorker | None = None
         # A training console closed mid-run can't clean up after itself; watch
         # the child and sweep its temporary data once it's gone (and now, for
@@ -281,6 +329,17 @@ class LeagueMapApp:
         self._retrain_watch.setInterval(2000)
         self._retrain_watch.timeout.connect(self._check_training_proc)
         self._sweep_training_scratch()
+
+    def _models(self) -> list[str]:
+        """Every model in data/models, and the one in use, which can be from elsewhere."""
+        models = available_models()
+        if self._model_path and self._model_path not in models:
+            models.insert(0, self._model_path)
+        return models
+
+    def _list_models(self) -> None:
+        """Fill the Model dropdown."""
+        self.control_panel.set_models(self._models(), self._chosen_model)
 
     # --- loop callbacks --------------------------------------------------
     def _on_roster(self, roster) -> None:
@@ -292,7 +351,7 @@ class LeagueMapApp:
             self._on_champion_swap(roster)
         else:
             if not self.map_window.isVisible():
-                self.map_window.show()  # a game is on — bring the map back
+                self._open_map()  # a game is on — bring the map back
             everyone = {unit_key(roster.label_of(p), p.champion_key) for p in roster.players}
             self.control_panel.set_roster(
                 roster,
@@ -332,18 +391,31 @@ class LeagueMapApp:
 
     def _on_selection_changed(self) -> None:
         # Remember which *roles* are tracked so they carry to the next game. Not with
-        # everyone ticked from the start: those ticks aren't the user's choice.
-        if self.control_panel.has_roster() and not self._track_everyone:
+        # everyone ticked from the start: those ticks aren't the user's choice. And not
+        # without positions: the roles of most ticks are unknown and would get lost.
+        if (
+            self.control_panel.has_roster()
+            and not self._track_everyone
+            and has_positions(self._roster)
+        ):
             self._cfg["tracked_roles"] = sorted(self.control_panel.tracked_roles())
 
+    def _remember_model(self) -> None:
+        """Save the model in use for the next start. At once, not at quit: a training run
+        that ends in the meantime saves its model there too, and the last choice counts."""
+        if self._model_path and self.calibration_path is not None:  # None: the demo
+            save_model_choice(CONFIG_FILE, self._model_path)
+
     def _on_model_changed(self) -> None:
-        """Load the chosen checkpoint off the GUI thread, then swap it in. It counts
-        as the app's model (and is saved) only once loaded: a broken file isn't kept."""
         path = self.control_panel.selected_model()
-        if not path or path == self._chosen_model:
-            return
-        self._chosen_model = path
-        self._set_status(f"Loading model {path}…")
+        if path and path != self._chosen_model:
+            self._load_model(path)
+
+    def _load_model(self, path: str, note: str = "") -> None:
+        """Load a checkpoint off the GUI thread, then swap it in. It counts as the
+        app's model (and is saved) only once loaded: a broken file isn't kept."""
+        self._chosen_model, self._load_note = path, note
+        self._set_status(f"{note}Loading model {model_display_label(path)}…")
 
         conf = getattr(self.controller.detector, "conf", 0.45)
 
@@ -352,19 +424,41 @@ class LeagueMapApp:
                 from .detector import Detector
 
                 det = Detector(path, conf=conf)
-                if path != self._chosen_model:
-                    return  # another model was chosen while this one loaded
-                self.controller.set_detector(det)
-                self._model_path = self._cfg["model_path"] = path
-                self._model_classes = sorted(det.model.names.values())
-                self.log.info(
-                    "model switched -> %s (%d classes, device=%s)",
-                    path, len(det.model.names), det.device,
-                )
             except Exception as exc:
                 self.log.warning("model switch failed for %s: %s", path, exc)
+                det = None
+            self.control_panel.model_loaded.emit(path, det)  # -> GUI thread
 
         threading.Thread(target=_load, daemon=True).start()
+
+    def _on_model_loaded(self, path: str, det) -> None:
+        """A chosen checkpoint finished loading (det is None: it couldn't be)."""
+        if path != self._chosen_model:
+            return  # another model was chosen while this one loaded
+        label = model_display_label(path)
+        if det is None:
+            self._chosen_model = self._model_path
+            self.control_panel.select_model(self._model_path)
+            # A training during this game may have saved its model for the next start: that
+            # one stays, unless it is the one that doesn't load.
+            if load_config(CONFIG_FILE)["model_path"] == path:
+                self._remember_model()
+            self._show_result(
+                f"{self._load_note}Model {label} could not be loaded — "
+                f"still using {model_display_label(self._model_path)}",
+                stay=bool(self._load_note),
+            )
+            return
+        self.controller.set_detector(det)
+        self._model_path = path
+        self._remember_model()
+        self._model_classes = sorted(det.model.names.values())
+        self.log.info(
+            "model switched -> %s (%d classes, device=%s)", path, len(det.model.names), det.device
+        )
+        self._show_result(f"{self._load_note}Model {label} loaded", stay=bool(self._load_note))
+        self.control_panel.update_note_ready.emit("")  # it was about the old model
+        threading.Thread(target=self._check_model_updates, daemon=True).start()
 
     def _on_heading_mode_changed(self) -> None:
         # Re-render missing-champion arrows with the chosen method, immediately.
@@ -398,14 +492,29 @@ class LeagueMapApp:
         self.announcer.stop()  # a line still queued is about the old game
         self._roster = self._players = None
         self._last_ws_at = 0.0
-        self._set_status("Waiting for a game…")
         self.log.info("game ended — reset to waiting state")
 
+    def _set_state(self, text: str) -> None:
+        """What League and the game are doing. The worker reports it only when it changes,
+        so it is kept, to be shown again after a result."""
+        self._state = text
+        self._set_status(text)
+
     def _set_status(self, text: str) -> None:
+        self._result_until = 0.0  # a result this replaces needs no more time to be read
+        self._result_timer.stop()
         if text != getattr(self, "_status_text", None):
             self._status_text = text
             self.log.info("status: %s", text)
-        self.control_panel.set_status(text)
+        self.control_panel.set_status(text, self._state)
+
+    def _show_result(self, text: str, stay: bool = False) -> None:
+        """The outcome of something the user started, in the status line. With `stay` it
+        is there until the state changes: a training ends hours after he started it."""
+        self._set_status(text)
+        self._result_until = time.monotonic() + _RESULT_SEC
+        if not stay:
+            self._result_timer.start(int(_RESULT_SEC * 1000))
 
     def _on_world_state(self, ws, tracked, _max_age) -> None:
         self._last_ws_at = time.monotonic()
@@ -417,9 +526,16 @@ class LeagueMapApp:
             chosen = self.control_panel.selected_champions()
         else:
             chosen = tracked
-        self.map_window.set_state(ws, chosen, self.control_panel.max_age())
+        max_age = self.control_panel.max_age()
+        self.map_window.set_state(ws, chosen, max_age)
+        on_map = len(shown_sightings(ws, chosen, max_age))
+        state = f"In game — tracking {len(chosen)} champ(s) ({on_map} on map)"
+        if self._last_ws_at >= self._result_until:
+            self._set_state(state)
+        else:  # only the dot, until the result had its time
+            self._state = state
+            self.control_panel.set_status(self._status_text, state)
         live = sum(1 for s in ws.sightings.values() if s.is_live)
-        self._set_status(f"In game — tracking {len(chosen)} champ(s) ({live} on map)")
         self.log.debug(
             "tick t=%.0fs sightings=%d live=%d tracked=%d", ws.game_time, len(ws.sightings), live, len(chosen)
         )
@@ -436,12 +552,12 @@ class LeagueMapApp:
 
         from .training_dialog import TrainingDialog
 
-        if self._retrain_proc is not None and self._retrain_proc.poll() is None:
-            self._set_status("A training run is already going — see its console window.")
+        if self._training_is_going():
+            self._show_result("A training run is already going — see its console window.")
             return
 
         dlg = TrainingDialog(parent=self.control_panel)
-        dlg.set_models(available_models(), self._model_path)
+        dlg.set_models(self._models(), self._model_path)
         if dlg.exec() != TrainingDialog.DialogCode.Accepted:
             return
         opts = dlg.options()
@@ -453,18 +569,50 @@ class LeagueMapApp:
         checkout = os.getcwd()
         env = dict(os.environ)
         env["PYTHONPATH"] = os.path.join(checkout, "src") + os.pathsep + env.get("PYTHONPATH", "")
-        flags = subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0
-        argv = training_make_argv(sys.executable, opts)
+        own_console = os.name == "nt"
+        flags = subprocess.CREATE_NEW_CONSOLE if own_console else 0
+        argv = training_make_argv(sys.executable, opts, own_console)
+        self._retrain_name, self._retrain_log_start = opts["name"], log_end()
         self._retrain_proc = subprocess.Popen(argv, creationflags=flags, cwd=checkout, env=env)
         self._retrain_watch.start()
-        self._set_status(f"Training '{opts['name']}' started in a separate console window…")
+        self._show_result(f"Training '{opts['name']}' started in a separate console window…")
         self.log.info("training launched: %s (pid %s, cwd %s)", argv, self._retrain_proc.pid, checkout)
 
+    def _training_is_going(self) -> bool:
+        """The run this app started, one from before its restart, or one from a terminal."""
+        from .training.__main__ import local_work_dir
+        from .training.scratch import running
+
+        if self._retrain_proc is not None and self._retrain_proc.poll() is None:
+            return True
+        return running(local_work_dir())
+
     def _check_training_proc(self) -> None:
-        if self._retrain_proc is None or self._retrain_proc.poll() is None:
+        if self._retrain_proc is None:
             return
+        code = self._retrain_proc.poll()
+        # The result comes before the exit: the console waits for a key at the end.
+        result = result_after(self._retrain_log_start, self._retrain_name)
+        if result is None and code is None:
+            return
+        if result is None:  # e.g. its window was closed: it couldn't log that itself
+            result = no_result(self._retrain_name, code)
+            log_closed_run(result)
         self._retrain_watch.stop()
-        self.log.info("training process exited (code %s)", self._retrain_proc.returncode)
+        self._retrain_proc = None
+        self.log.info("training ended (exit code %s)", code)
+        self._list_models()  # with the new one
+        if FROM_NEXT_START not in result:
+            self._show_result(result, stay=True)
+        elif self._roster is not None:  # a switch would lose the positions of this game
+            in_use = model_display_label(self._model_path)
+            if in_use == model_display_label(load_config(CONFIG_FILE)["model_path"]):
+                in_use = "the old version"  # the run replaced the file of the model in use
+            self._show_result(f"{result} Until then it uses {in_use}.", stay=True)
+        else:
+            path = load_config(CONFIG_FILE)["model_path"]  # as the run left it
+            self.control_panel.select_model(path)
+            self._load_model(path, result.replace(FROM_NEXT_START, ""))
         self._sweep_training_scratch()
 
     def _sweep_training_scratch(self) -> None:
@@ -489,6 +637,16 @@ class LeagueMapApp:
         self.log_console.raise_()
         self.log_console.activateWindow()
 
+    def _open_map(self) -> None:
+        # Hiding keeps a minimised window minimised.
+        self.map_window.setWindowState(self.map_window.windowState() & ~Qt.WindowMinimized)
+        self.map_window.show()
+
+    def _show_map(self) -> None:
+        """Bring back a map the user closed or minimised."""
+        self._open_map()
+        self.map_window.raise_()
+
     def calibrate(self) -> None:
         from .calibrate import CalibrationOverlay
 
@@ -504,7 +662,7 @@ class LeagueMapApp:
             self.calibration_path.parent.mkdir(parents=True, exist_ok=True)
             geom.save(self.calibration_path)
             self.controller.set_geometry(geom)
-            self._set_status("Calibrated ✓ — waiting for a game…")
+            self._show_result("Calibrated ✓")
             self.log.info("calibrated corners=%s rect=%s -> %s", points, geom.capture_rect(), self.calibration_path)
 
         self._overlay.corners_captured.connect(on_corners)
@@ -519,7 +677,7 @@ class LeagueMapApp:
         self._worker.world_state.connect(self._on_world_state)
         self._worker.roster_loaded.connect(self._on_roster)
         self._worker.game_ended.connect(self._on_game_ended)
-        self._worker.status.connect(self._set_status)
+        self._worker.status.connect(self._set_state)
         self._worker.start()
         self.log.info("perception worker started")
 
@@ -534,7 +692,8 @@ class LeagueMapApp:
     def _shutdown(self) -> None:
         self.stop()
         self.announcer.stop()
-        self._save_config()
+        if self.calibration_path is not None:  # the demo keeps nothing: the file is the live app's
+            self._save_config()
 
     def _place_windows(self) -> None:
         """Restore saved window geometry, else default to the SECOND monitor
@@ -584,7 +743,7 @@ class LeagueMapApp:
                 "league_screen": self.control_panel.selected_screen_index(),
                 "display_scale": self.control_panel.display_scale(),
                 "heading_mode": self.control_panel.heading_mode(),
-                "model_path": self._model_path,
+                "model_path": load_config(CONFIG_FILE)["model_path"],  # see _remember_model
                 "voice_enabled": voice["enabled"],
                 "voice_roles": voice["roles"],
                 "voice_hidden_seconds": voice["hidden_seconds"],
@@ -595,20 +754,18 @@ class LeagueMapApp:
         self.log.info("config saved")
 
     def _check_model_updates(self) -> None:
-        """Background, runs ONCE: note if the model lacks new champions, then stop."""
-        if self._update_checked:
-            return
-        self._update_checked = True
-        if not self._model_classes:
+        """Background, runs once per loaded model: note if it lacks new champions."""
+        classes = self._model_classes
+        if not classes:
             return
         try:
             from .training.champions import current_champion_keys, missing_champions
 
-            missing = missing_champions(current_champion_keys(), self._model_classes)
+            missing = missing_champions(current_champion_keys(), classes)
         except Exception as exc:
             self.log.debug("model-currency check skipped: %s", exc)
             return
-        if missing:
+        if missing and classes is self._model_classes:  # not switched since
             self.log.info("model missing %d champion(s): %s", len(missing), missing)
             self.control_panel.update_note_ready.emit(
                 f"ℹ {len(missing)} new champion(s) not in model — click Training… to update it"
@@ -765,7 +922,7 @@ def build_dev_app(
         league_running=lambda: True,
         icon_provider=make_icon_provider(ChampionIcons()),
         background_path=background_path,
-        calibration_path=DEFAULT_CALIBRATION,
+        calibration_path=None,  # the sample image needs no calibration
         debug=debug,
         model_path=model_path,
         track_everyone=True,  # the sample shows allies too

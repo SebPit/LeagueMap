@@ -399,3 +399,17 @@ def test_voice_unavailable_without_a_reason_still_says_so(qapp):
     panel.set_voice_available(False)
     assert panel.voice_note.text()
     assert not panel.voice_note.isHidden()
+
+
+def test_control_panel_shows_an_ampersand_in_a_champion_name(qapp):
+    from dataclasses import replace
+
+    from leaguemap.control_panel import ControlPanel
+
+    roster = _roster()
+    first = replace(roster.players[0], display_name="Nunu & Willump")
+    panel = ControlPanel()
+    panel.set_roster(replace(roster, players=[first, *roster.players[1:]]))
+
+    # Qt takes a single & for a keyboard shortcut and does not draw it
+    assert any(cb.text().startswith("Nunu && Willump (") for cb in panel._checks.values())

@@ -16,11 +16,14 @@ import argparse
 import logging
 import os
 import shutil
+import traceback
 from pathlib import Path
 
+from ..app_config import model_display_label, save_model_choice
 from ..paths import TypedPath, enter_project_root
 from . import DEFAULT_EPOCHS, DEFAULT_NUM_IMAGES, DEFAULT_PATIENCE  # shared, validated defaults
-from . import MODEL_NAME_HINT, valid_model_name
+from . import MODEL_NAME_HINT, free_model_name, model_file, valid_model_name
+from .console import FROM_NEXT_START, LOG_FILE, log_result
 
 
 def local_work_dir() -> Path:
@@ -35,8 +38,11 @@ def local_work_dir() -> Path:
 DEFAULT_REPO = "boboyes/leagueoflegends-minimap-detection"
 MODELS_DIR = "data/models/boboyes"
 DEFAULT_MODEL = f"{MODELS_DIR}/yolo11s-minimap.pt"
+CONFIG_FILE = "data/config.json"  # the app's settings, with the model it starts with
 BASE_MAP = "assets/lolmap.png"
 SYNTH_DIR = str(local_work_dir() / "datasets" / "synthetic")
+DATASET_PARTS = ("images", "labels", "data.yaml")  # what generate_dataset() replaces
+TRAIN_DIR = "data/models/retrained"  # where `train` writes to
 
 
 def _hf_fetch(repo: str, filename: str) -> Path:
@@ -134,6 +140,13 @@ def _install_model(src, name=None, models_dir=None) -> Path:
     return dst
 
 
+def _pick_hint(model) -> str:
+    """`pull` and `update` only replace a file. The app starts with the model selected
+    last, which a training can have set active too, so say what to select."""
+    label = model_display_label(str(model))
+    return f"Pick {label} in the Model dropdown if another model is selected there."
+
+
 def _pull(args) -> int:
     """Download the newest published model(s) from the public HF repo. Never trains.
 
@@ -188,7 +201,7 @@ def _pull(args) -> int:
             "Pulling cannot add them -- only retraining can. Run "
             "`python -m leaguemap.training update` (needs the GPU) to add them."
         )
-    print(f"\nDone. The app loads {DEFAULT_MODEL} by default, so just start LeagueMap normally.")
+    print(f"\nDone. Start LeagueMap normally. {_pick_hint(DEFAULT_MODEL)}")
     return 1 if broken else 0
 
 
@@ -219,7 +232,7 @@ def _update(args, run) -> int:
         installed = _install_model(up)
         print("The author's latest published model covers the new champion(s); installed it:")
         print(f"  {installed}")
-        print("Start LeagueMap normally -- it will use the updated model.")
+        print(f"Start LeagueMap normally to use it. {_pick_hint(installed)}")
         return 0
 
     if args.no_retrain:
@@ -242,13 +255,14 @@ def _update(args, run) -> int:
     generate_dataset(SYNTH_DIR, args.num, current, base_path=args.base)
     print(f"Training (warm start from {base_weights})...")
     # Claimed only now: until training starts it may hold the previous candidate.
-    run.track(local_work_dir() / "runs" / "minimap")
+    runs = run.track(local_work_dir() / "runs" / "minimap")
     best = train(
         Path(SYNTH_DIR) / "data.yaml",
         base_weights,
         out_dir=str(local_work_dir() / "runs"),
         epochs=args.epochs,
     )
+    run.keep(runs, best)
     print(f"Retrained model -> {best}")
 
     # Install criteria: the new model must make sense on its own (independent
@@ -257,16 +271,23 @@ def _update(args, run) -> int:
     sane, regression_ok = _quality_gates(run, best, args.model, current, args.base)
     if not (sane and regression_ok) and not args.force:
         reason = "failed the independent-test sanity floor" if not sane else "regressed vs the old model"
+        copy_to = model_file(free_model_name("update-failed"))
         print(
-            f"\nNOT installed: the new model {reason}.\n"
-            f"The candidate is kept at: {best}\n"
-            "Re-run with --force to install it anyway (or retrain with more images/epochs)."
+            f"\nThe new model is kept: {best}\n"
+            f"To use it anyway, copy it to {copy_to}, restart LeagueMap\n"
+            "and pick it in the Model dropdown. Do that before you run `update` again, because\n"
+            "that trains a new model into the same folder. `update --force` does so too, but\n"
+            "installs the new model even if it fails the checks."
         )
+        log_result(f"Update finished. NOT installed: the new model {reason}.")
         return 1
 
     installed = _install_model(best, name=Path(args.model).name)
     print(f"Installed as     -> {installed}")
-    print("Start LeagueMap normally -- it will use the retrained model.")
+    log_result(
+        "Update finished: the retrained model is installed. Start LeagueMap normally to use it. "
+        + _pick_hint(installed)
+    )
     return 0
 
 
@@ -275,14 +296,20 @@ def _make(args, run) -> int:
 
     Unlike `update` (which pull-shortcuts and always targets the default model),
     `make` trains a model the user names, saves it under data/models/<name>/ so
-    it appears in the app's Model dropdown, and only sets it as the default when
-    it passes the regression gate (or --force)."""
+    it appears in the app's Model dropdown, and only sets it as the active model
+    when it passes both checks (or --force)."""
     from .champions import current_champion_keys
     from .synth import generate_dataset
     from .train import train
 
     if not valid_model_name(args.name):
         print(f"Invalid --name {args.name!r}. {MODEL_NAME_HINT}")
+        return 1
+    if model_file(args.name).exists() and not args.overwrite:
+        print(
+            f"There is already a model named '{args.name}'. Choose another name, for example "
+            f"'{free_model_name(args.name, for_a_run=True)}', or add --overwrite to replace it."
+        )
         return 1
 
     current = current_champion_keys()
@@ -295,47 +322,85 @@ def _make(args, run) -> int:
     # Let generate_dataset's own default badge probability stand unless disabled.
     badge_kw = {"badge_prob": 0.0} if args.no_badges else {}
     synth = run.track(local_work_dir() / "datasets" / f"synth_{args.name}")
-    run.track(local_work_dir() / "runs" / args.name)
-    # Saved before the quality gates run; an unchecked model mustn't linger in
-    # the dropdown — but never delete a model this run didn't create.
-    run.track(Path("data/models") / args.name, only_if_new=True)
     print(f"Generating {args.num} synthetic images for {len(current)} champions (badges={not args.no_badges})…")
     generate_dataset(str(synth), args.num, current, base_path=args.base_map, **badge_kw)
 
     print(f"Training '{args.name}' (warm start from {base}, {args.epochs} epochs, patience {args.patience})…")
+    # Claimed only now, as in _update: it may hold the model of a run that failed later on.
+    runs = run.track(local_work_dir() / "runs" / args.name)
     best = train(
         Path(synth) / "data.yaml",
         base,
-        out_dir=str(local_work_dir() / "runs" / args.name),
+        out_dir=str(runs),
         epochs=args.epochs,
         patience=args.patience,
     )
+    run.keep(runs, best)
+    # Not needed any more. Each run has its own name, so they would pile up on the disk.
+    print("Deleting the training images…")
+    shutil.rmtree(synth, ignore_errors=True)
 
-    # Save under data/models/<name>/ so the app's Model dropdown lists it.
-    dest = Path("data/models") / args.name / "weights" / "best.pt"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(best, dest)
-    print(f"Saved new model -> {dest}")
-
-    # Two checks before activating: the model must make sense on its own
+    # Two checks before it is saved: the model must make sense on its own
     # (independent, held-out, badged test) AND be no worse than its warm-start
     # base on the champions both know. With --set-default this base may differ
     # from the default it overwrites, so the regression gate means "no worse than
     # what it trained from" — deliberate, since that base is our best comparison.
-    sane, regression_ok = _quality_gates(run, dest, base, current, args.base_map)
+    # Saved only afterwards: with --overwrite the base can be the file it replaces.
+    error = None
+    try:
+        sane, regression_ok = _quality_gates(run, best, base, current, args.base_map)
+    except Exception as exc:  # e.g. no GPU memory left, which says nothing about the model
+        traceback.print_exc()
+        sane = regression_ok = False
+        error = " ".join(f"{type(exc).__name__}: {exc}".split())[:120]
 
-    if args.set_default:
-        if (sane and regression_ok) or args.force:
-            installed = _install_model(dest, name=Path(DEFAULT_MODEL).name)
-            print(f"Set as active model -> {installed}")
-        else:
-            reason = "failed the independent-test sanity floor" if not sane else "regressed on shared champions"
-            print(f"NOT set as active: the new model {reason} (use --force to override).")
-            print(f"It is still available in the Model dropdown as '{args.name}'.")
-            return 1
+    if error is not None:
+        verdict = f"could not be checked ({error})"
+    elif not sane:
+        verdict = "failed the independent-test sanity floor"
     else:
-        print(f"Done. Pick '{args.name}' in the Model dropdown to use it.")
+        verdict = "passed the checks" if regression_ok else "regressed on shared champions"
+    done = f"Training '{args.name}' finished: the new model {verdict}"
+    wanted = (sane and regression_ok) or (args.set_default and args.force)
+
+    # Under data/models/<name>/ the app's Model dropdown lists it. A failed or unchecked
+    # model gets a name that says so, and only --overwrite lets a good one replace another.
+    name = args.name if wanted else f"{args.name}-{'failed' if error is None else 'unchecked'}"
+    if not (wanted and args.overwrite):
+        name = free_model_name(name)
+    dest = model_file(name)
+    folder = run.track(dest.parent.parent, only_if_new=True)  # half a copy mustn't stay there
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(best, dest)
+    run.keep(folder, dest)
+    print(f"Saved new model -> {dest}")
+
+    if not wanted:
+        kept = f"It is kept as '{name}' and replaced nothing."
+        if args.set_default:
+            log_result(f"{done}. It was NOT made the active model (--force overrides that). {kept}")
+            return 1
+        log_result(f"{done}. {kept}")
+    elif args.set_default:
+        installed = _install_model(dest, name=Path(DEFAULT_MODEL).name)
+        print(f"Set as active model -> {installed}")
+        # The app starts with the model last picked there, so this one has to be the pick.
+        save_model_choice(CONFIG_FILE, dest.as_posix())
+        log_result(f"{done}. {FROM_NEXT_START}")
+    else:
+        # An app that uses it already still has the old weights loaded.
+        log_result(
+            f"{done}. Pick '{name}' in the Model dropdown, or restart LeagueMap if it is "
+            "picked already."
+        )
     return 0
+
+
+def _kept(run) -> str:
+    """For the result of a run that ended early: where its model is, once it has one."""
+    if run is None or run.result is None:
+        return ""
+    return f" after the training (the trained model is kept: {run.result})"
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -351,14 +416,19 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--files", nargs="*", default=None, help="specific .pt files (default: refresh existing)")
 
     g = sub.add_parser("generate", help="build a synthetic dataset")
-    g.add_argument("--out", default=SYNTH_DIR, action=TypedPath)
+    g.add_argument("--out", default=SYNTH_DIR, action=TypedPath,
+                   help="folder for the dataset; it must not hold another one yet")
     g.add_argument("-n", "--num", type=int, default=DEFAULT_NUM_IMAGES)
     g.add_argument("--base", default=BASE_MAP, action=TypedPath)
+    g.add_argument("--overwrite", action="store_true",
+                   help=f"delete and replace what the --out folder has of {', '.join(DATASET_PARTS)}")
 
     t = sub.add_parser("train", help="fine-tune on a dataset")
     t.add_argument("--data", required=True, action=TypedPath)
     t.add_argument("--weights", default=DEFAULT_MODEL, action=TypedPath)
     t.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
+    t.add_argument("--overwrite", action="store_true",
+                   help=f"replace the model an earlier `train` left in {TRAIN_DIR}")
 
     cp = sub.add_parser("compare", help="old vs new model on shared champions (regression check)")
     cp.add_argument("--old", default=DEFAULT_MODEL.replace(".pt", ".orig.pt"), action=TypedPath)
@@ -380,7 +450,7 @@ def _build_parser() -> argparse.ArgumentParser:
     u.add_argument(
         "--force",
         action="store_true",
-        help="install the retrained model even if it regresses on shared champions",
+        help="install the retrained model even if it fails the checks",
     )
 
     m = sub.add_parser("make", help="make/retrain a NAMED model with custom parameters")
@@ -393,15 +463,16 @@ def _build_parser() -> argparse.ArgumentParser:
     m.add_argument("--patience", type=int, default=DEFAULT_PATIENCE)
     m.add_argument("--no-badges", action="store_true", help="disable level-badge augmentation")
     m.add_argument("--base-map", default=BASE_MAP, action=TypedPath)
-    m.add_argument("--set-default", action="store_true", help="make it the app's active model if the gate passes")
-    m.add_argument("--force", action="store_true", help="set as default even if it regresses on shared champions")
+    m.add_argument("--overwrite", action="store_true", help="replace the model of that name, if there is one")
+    m.add_argument("--set-default", action="store_true", help="make it the app's active model if it passes the checks")
+    m.add_argument("--force", action="store_true", help="with --set-default: do so even if it fails the checks")
     return p
 
 
 def main(argv=None) -> int:
     from ..logsetup import setup_logging
 
-    setup_logging(logging.INFO, Path("data/training.log"))
+    setup_logging(logging.INFO, LOG_FILE)
     args = _build_parser().parse_args(argv)
 
     if args.cmd == "check":
@@ -414,22 +485,43 @@ def main(argv=None) -> int:
         return _pull(args)
     if args.cmd == "generate":
         from .champions import current_champion_keys
+        from .scratch import take_over
         from .synth import generate_dataset
 
+        # In a folder the user named, these can be a dataset of his own.
+        there = [part for part in DATASET_PARTS if (Path(args.out) / part).exists()]
+        if there and args.out != SYNTH_DIR and not args.overwrite:
+            print(
+                f"{args.out} already has {', '.join(there)}. Choose another folder, or add "
+                "--overwrite to delete and replace them."
+            )
+            return 1
         classes = current_champion_keys()
         print(f"Generating {args.num} images for {len(classes)} champions -> {args.out}")
+        take_over(local_work_dir(), args.out)  # an `update` that was killed may still name it
         generate_dataset(args.out, args.num, classes, base_path=args.base)
         print("Done.", Path(args.out) / "data.yaml")
         return 0
     if args.cmd == "train":
         from .train import train
 
-        print("Trained ->", train(args.data, args.weights, epochs=args.epochs))
+        best = Path(TRAIN_DIR) / "minimap" / "weights" / "best.pt"
+        if best.exists() and not args.overwrite:
+            print(
+                f"{best} is there already, from an earlier `train`. To keep it, copy it to "
+                f"{model_file(free_model_name('my-model'))} first. Then add --overwrite."
+            )
+            return 1
+        print("Trained ->", train(args.data, args.weights, out_dir=TRAIN_DIR, epochs=args.epochs))
         return 0
     if args.cmd == "compare":
         from .evaluate import compare
 
-        report = compare(args.old, args.new, n_images=args.num, base_path=args.base)
+        report = compare(
+            args.old, args.new, n_images=args.num, base_path=args.base,
+            # Not "eval": a `make` or `update` that is running has the images of its checks there.
+            out_dir=str(local_work_dir() / "datasets" / "compare"),
+        )
         print(f"Shared champions ({report['shared_champions']}), {args.num} synthetic images:")
         for tag, label in (("old", args.old), ("new", args.new)):
             s = report[tag]
@@ -445,13 +537,25 @@ def main(argv=None) -> int:
             )
         return 0
     if args.cmd in ("update", "make"):
-        from .scratch import scratch_run, sweep
+        from .scratch import running, scratch_run, sweep
 
         # A console closed mid-run (or a killed process) never got to clean up.
         if removed := sweep(local_work_dir()):
             print(f"Removed {len(removed)} leftover temporary path(s) from an interrupted run.")
-        with scratch_run(local_work_dir()) as run:
-            return (_update if args.cmd == "update" else _make)(args, run)
+        if running(local_work_dir()):  # they share folders, which a failing run deletes
+            print("A training run is already going. Start this one when it has ended.")
+            return 1
+        what = "Update" if args.cmd == "update" else f"Training '{args.name}'"
+        run = None
+        try:
+            with scratch_run(local_work_dir(), what) as run:
+                return (_update if args.cmd == "update" else _make)(args, run)
+        except KeyboardInterrupt:
+            log_result(f"{what} was interrupted{_kept(run)}.")
+            raise
+        except Exception as exc:
+            log_result(f"{what} failed{_kept(run)}: {type(exc).__name__}: {exc}")
+            raise
     return 1
 
 

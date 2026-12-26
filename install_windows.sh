@@ -14,7 +14,12 @@ CHECKOUT_WSL="$(cd "$(dirname "$0")" && pwd)"
 # The path Windows uses to reach the checkout: \\wsl.localhost\..., or C:\... under /mnt/c.
 CHECKOUT_UNC="$(wslpath -w "$CHECKOUT_WSL")"
 
-USERPROFILE_WIN="$(powershell.exe -NoProfile -Command '$env:USERPROFILE' | tr -d '\r')"
+# PowerShell answers in the console's code page by default, which garbles a folder like José.
+run_powershell() {
+  powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $1" | tr -d '\r'
+}
+
+USERPROFILE_WIN="$(run_powershell '$env:USERPROFILE')"
 USERPROFILE_WSL="$(wslpath "$USERPROFILE_WIN")"
 APPDIR_WIN="${USERPROFILE_WIN}\\.leaguemap"
 APPDIR_WSL="${USERPROFILE_WSL}/.leaguemap"
@@ -27,19 +32,19 @@ echo "Checkout:       $CHECKOUT_UNC"
 echo "App dir:        $APPDIR_WIN"
 
 # --- 1. Windows venv (Windows Python + CUDA torch) --------------------------
-if [ ! -f "$PY" ]; then
+# venv installs pip last. Without it, an earlier run of this script stopped before that.
+if ! "$PY" -m pip --version >/dev/null 2>&1; then
   echo "=== Creating Windows venv at $VENV_WIN ==="
-  WINPY="$(powershell.exe -NoProfile -Command '(Get-Command python).Source' | tr -d '\r')"
+  WINPY="$(run_powershell '(Get-Command python).Source')"
   [ -n "$WINPY" ] || { echo "Windows 'python' not found on PATH — install Python 3.11-3.13 first."; exit 1; }
   "$(wslpath "$WINPY")" -m venv "$VENV_WIN"
   "$PY" -m pip install --upgrade pip
-  echo "=== Installing PyTorch (CUDA 12.8) ==="
-  "$PY" -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-  echo "=== Installing the rest ==="
-  "$PY" -m pip install -r "${CHECKOUT_UNC}\\requirements-windows.txt"
-else
-  echo "venv already present — skipping (delete $APPDIR_WSL/venv to rebuild)."
 fi
+# Every time, in case an earlier run stopped halfway: pip skips what is installed.
+echo "=== Installing PyTorch (CUDA 12.8) ==="
+"$PY" -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+echo "=== Installing the rest ==="
+"$PY" -m pip install -r "${CHECKOUT_UNC}\\requirements-windows.txt"
 
 # --- 2. Local launcher stub (points AT the checkout) ------------------------
 cat > "${APPDIR_WSL}/launch.py" <<PYEOF
@@ -56,21 +61,23 @@ PYEOF
 echo "Wrote ${APPDIR_WIN}\\launch.py"
 
 # --- 3. Desktop shortcut (local pythonw + local stub) -----------------------
-powershell.exe -NoProfile -Command "
+# In a PowerShell string '' stands for one ', as in a folder like Sean O'Brien.
+APPDIR_PS="$(sed "s/'/''/g" <<<"$APPDIR_WIN")"
+run_powershell "
   \$s = New-Object -ComObject WScript.Shell
   \$p = [Environment]::GetFolderPath('Desktop') + '\\LeagueMap.lnk'
   \$lnk = \$s.CreateShortcut(\$p)
-  \$lnk.TargetPath = '${VENV_WIN}\\Scripts\\pythonw.exe'
-  \$lnk.Arguments = '\"${APPDIR_WIN}\\launch.py\"'
-  \$lnk.WorkingDirectory = '${APPDIR_WIN}'
-  \$lnk.IconLocation = '${VENV_WIN}\\Scripts\\pythonw.exe,0'
+  \$lnk.TargetPath = '${APPDIR_PS}\\venv\\Scripts\\pythonw.exe'
+  \$lnk.Arguments = '\"${APPDIR_PS}\\launch.py\"'
+  \$lnk.WorkingDirectory = '${APPDIR_PS}'
+  \$lnk.IconLocation = '${APPDIR_PS}\\venv\\Scripts\\pythonw.exe,0'
   \$lnk.Save()
   Write-Output ('Desktop shortcut -> ' + \$lnk.TargetPath + ' ' + \$lnk.Arguments)
-" | tr -d '\r'
+"
 
 "$PY" -c "import torch; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())"
 
 echo
 echo "Done. Launch LeagueMap from the desktop shortcut (or:"
-echo "  '${PYW}' '${APPDIR_WIN}\\launch.py'  )."
+echo "  \"${PYW}\" \"${APPDIR_WIN}\\launch.py\"  )."
 echo "New champions: use the Training… button inside the app."

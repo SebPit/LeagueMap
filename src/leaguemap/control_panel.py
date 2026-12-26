@@ -58,6 +58,13 @@ _VOICE_ROLE_LABELS = {
 }
 _NO_VOICE_NOTE = "No speech engine found on this PC — voice callouts are off."
 
+# Custom and blind-pick games: the ticks can't follow the saved roles, nor become them.
+_NO_POSITIONS_NOTE = "No positions in this game — changes here are not remembered."
+_ROLES_UNKNOWN_NOTE = (
+    "No positions in this game — all enemies are ticked instead of your saved roles. "
+    "Changes here are not remembered."
+)
+
 # Controls that take a mouse-wheel notch as a change of their value. Only these:
 # QScrollBar is a slider too, and the scroll area's own must keep the wheel.
 _WHEEL_GRABBERS = (QComboBox, QAbstractSpinBox, QSlider)
@@ -111,11 +118,14 @@ class _VerticalScrollArea(QScrollArea):
 
 
 class ControlPanel(QWidget):
+    closed = Signal()  # the user closed the panel
     calibrate_clicked = Signal()
     debug_clicked = Signal()
+    show_map_clicked = Signal()
     selection_changed = Signal()
     heading_mode_changed = Signal()  # arrow-direction method toggled
     model_changed = Signal()  # user picked a different detector checkpoint
+    model_loaded = Signal(str, object)  # background load -> path, detector (None: failed)
     training_clicked = Signal()  # open the Training dialog
     update_note_ready = Signal(str)  # background model-currency check -> note
     voice_settings_changed = Signal()  # the user changed a voice-callout setting
@@ -166,6 +176,11 @@ class ControlPanel(QWidget):
         for b in (self.calibrate_btn, self.debug_btn):
             buttons.addWidget(b)
         root.addLayout(buttons)
+        self.map_btn = QPushButton("Show map")
+        self.map_btn.setToolTip("Open the map window again. Only during a game.")
+        self.map_btn.setEnabled(False)
+        self.map_btn.clicked.connect(self.show_map_clicked)
+        root.addWidget(self.map_btn)
 
         self.expiry = QSlider(Qt.Horizontal)
         self.expiry.setRange(5, 180)
@@ -217,7 +232,7 @@ class ControlPanel(QWidget):
         self.training_btn.setToolTip(
             "Make or retrain a detector model: choose a base model, name, and "
             "parameters. Runs on your GPU (hours — don't play League meanwhile); "
-            "a retrained model becomes active only if it passes the regression gate."
+            "a retrained model becomes active only if it passes the checks."
         )
         self.training_btn.clicked.connect(self.training_clicked)
         model_row.addWidget(self.training_btn)
@@ -227,6 +242,12 @@ class ControlPanel(QWidget):
 
         self.champ_box = QGroupBox("Track champions")
         self.champ_layout = QVBoxLayout(self.champ_box)
+        # Only shown in a game without positions (custom, blind pick).
+        self.roster_note = QLabel("")
+        self.roster_note.setStyleSheet("color: #b9a44a; font-size: 10px;")
+        self.roster_note.setWordWrap(True)
+        self.roster_note.setVisible(False)
+        self.champ_layout.addWidget(self.roster_note)
         root.addWidget(self.champ_box)
         root.addStretch(1)
 
@@ -318,10 +339,16 @@ class ControlPanel(QWidget):
         row.addStretch(1)
         return row
 
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().closeEvent(event)
+        self.closed.emit()
+
     # --- API -------------------------------------------------------------
-    def set_status(self, text: str) -> None:
+    def set_status(self, text: str, state: str | None = None) -> None:
+        """Show a text. The dot goes by `state` if the text is a message about something
+        else, such as a model, whose name can contain any word."""
         self.status.setText(text)
-        self.status_dot.setStyleSheet(f"color: {DOT_COLORS[status_level(text)]};")
+        self.status_dot.setStyleSheet(f"color: {DOT_COLORS[status_level(state or text)]};")
 
     def _apply_update_note(self, text: str) -> None:
         self.update_note.setText(text)
@@ -331,15 +358,20 @@ class ControlPanel(QWidget):
         """One checkbox per player, checked by the remembered roles, or exactly
         the unit keys in `checked` (a mid-game champion swap keeps the picks)."""
         from .gamestate import unit_key
-        from .tracking import default_tracked_keys
+        from .tracking import default_tracked_keys, has_positions, roles_unknown
 
         for cb in self._checks.values():
             cb.setParent(None)
         self._checks.clear()
         self._roster = roster
 
-        if checked is None:
+        if checked is None:  # a new game; a swap keeps the note too
             checked = default_tracked_keys(roster, tracked_roles or [])
+            note = "" if has_positions(roster) else _NO_POSITIONS_NOTE
+            if roles_unknown(roster, tracked_roles or []):
+                note = _ROLES_UNKNOWN_NOTE
+            self.roster_note.setText(note)
+            self.roster_note.setVisible(bool(note))
         # enemies first, then allies, ordered by role then champion
         players = sorted(
             roster.players,
@@ -349,11 +381,13 @@ class ControlPanel(QWidget):
             label = roster.label_of(p)
             uk = unit_key(label, p.champion_key)
             role = f" — {p.position.title()}" if p.position else ""
-            cb = QCheckBox(f"{p.display_name or p.champion_key} ({label.lower()}{role})")
+            name = (p.display_name or p.champion_key).replace("&", "&&")  # a single & would be a shortcut
+            cb = QCheckBox(f"{name} ({label.lower()}{role})")
             cb.setChecked(uk in checked)
             cb.toggled.connect(lambda _checked: self.selection_changed.emit())
             self._checks[uk] = cb
             self.champ_layout.addWidget(cb)
+        self.map_btn.setEnabled(True)
 
     def has_roster(self) -> bool:
         return bool(self._checks)
@@ -369,6 +403,8 @@ class ControlPanel(QWidget):
         for cb in self._checks.values():
             cb.setParent(None)
         self._checks.clear()
+        self.roster_note.setVisible(False)
+        self.map_btn.setEnabled(False)
 
     def set_champion_checked(self, key: str, checked: bool) -> None:
         if key in self._checks:
@@ -423,8 +459,16 @@ class ControlPanel(QWidget):
             self._model_values = [str(p) for p in paths]
             for p in self._model_values:
                 self.model_combo.addItem(model_display_label(p))
-            if current in self._model_values:
-                self.model_combo.setCurrentIndex(self._model_values.index(current))
+        finally:
+            self._populating_models = False
+        self.select_model(current)
+
+    def select_model(self, path: str | None) -> None:
+        """Show this model as the chosen one without firing model_changed."""
+        self._populating_models = True
+        try:
+            if path in self._model_values:
+                self.model_combo.setCurrentIndex(self._model_values.index(path))
         finally:
             self._populating_models = False
 

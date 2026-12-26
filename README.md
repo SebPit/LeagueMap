@@ -12,8 +12,8 @@ A Windows app that reads your own League of Legends minimap and shows, in a sepa
 - **Map window** for a second monitor: every tracked champion at its last-known position. Solid ring = visible now. Dashed ring with a timer = last seen that long ago. Champions disappear from the map after an adjustable time (5–180 s) and when they die.
 - **Direction arrow** on missing champions, showing which way they were heading.
 - **Voice callouts** for the enemy jungler and, if you want, for roaming laners.
-- **Role-based tracking:** tick the players you care about, for example enemy jungle and mid. The same roles are ticked again in the next game.
-- **Starts and stops by itself:** the map opens when a game begins and hides when it ends.
+- **Role-based tracking:** tick the players you care about, for example enemy jungle and mid. The same roles are ticked again in the next game. In custom or blind-pick games without positions, all enemies are ticked if your roles cannot be found, and your saved roles stay as they are.
+- **Starts and stops by itself:** the map opens when a game begins and hides when it ends. Closing the control panel quits the app.
 - Handles the same champion on both teams, Viego's possessions, and custom or blind-pick games without assigned positions (the jungler is recognised by Smite).
 - **Model switching and training:** choose the detector in the app, or train one yourself when new champions are released.
 
@@ -32,12 +32,12 @@ python -m venv .venv
 
 The last command opens a demo on a recorded minimap, so you can look around without League. Without an NVIDIA GPU, skip the `torch` line. For other GPUs, get the right line from [pytorch.org](https://pytorch.org/get-started/locally/).
 
-For real use, start `.venv\Scripts\python -m leaguemap`, click **Calibrate** in a game, then click the top-left and bottom-right corner of your minimap. More detail, a desktop shortcut and troubleshooting: [RUN_WINDOWS.md](RUN_WINDOWS.md).
+For real use, start `.venv\Scripts\python -m leaguemap`, click **Calibrate** in a game, then click the top-left and bottom-right corner of your minimap. More detail and troubleshooting: [RUN_WINDOWS.md](RUN_WINDOWS.md). It also describes a desktop shortcut for a checkout inside WSL.
 
 Good to know:
 
 - League must be the window in front (borderless mode). While another window is active, tracking pauses.
-- Only Summoner's Rift is supported.
+- Only Summoner's Rift is supported, and only games you play yourself: no replays and no spectating.
 - Calibrate again after changing the minimap scale or the resolution. If the dots look offset, that is the reason.
 
 ## Voice callouts

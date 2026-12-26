@@ -8,8 +8,10 @@ champion list — so new champions are included automatically.
 from __future__ import annotations
 
 import json
+import logging
 import random
 import shutil
+import time
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageEnhance
@@ -17,6 +19,7 @@ from PIL import Image, ImageDraw, ImageEnhance
 from ..icons import ChampionIcons, circle_mask
 
 _RINGS = {"ally": (80, 160, 255), "enemy": (235, 70, 70)}
+_ICON_TRIES, _ICON_WAIT_SEC = 3, 10.0
 
 
 def yolo_label(class_idx: int, cx: float, cy: float, icon_size: float, img_size: float):
@@ -81,6 +84,29 @@ def generate_sample(base, icons_by_key, class_index, *, rng, img_size=256, max_c
     return out, labels
 
 
+def _load_icons(icons: ChampionIcons, class_list) -> dict[str, Image.Image]:
+    """The icon of every champion, in the order of class_list. Downloads that fail are
+    tried again. One icon still missing is an error: the model would never see that
+    champion, yet it would count as known."""
+    loaded: dict[str, Image.Image] = {}
+    missing = class_list
+    for attempt in range(_ICON_TRIES):
+        if attempt:
+            logging.getLogger("leaguemap.training").warning(
+                "no icon yet for %d champion(s), trying again: %s", len(missing), missing
+            )
+            time.sleep(_ICON_WAIT_SEC)
+        for k in missing:
+            try:
+                loaded[k] = Image.open(icons.icon_path(k)).convert("RGBA")
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+        missing = [k for k in class_list if k not in loaded]
+        if not missing:
+            return {k: loaded[k] for k in class_list}
+    raise RuntimeError(f"no icon for {len(missing)} champion(s) ({error}): {missing}")
+
+
 def generate_dataset(out_dir, n_images, class_list, *, base_path, icon_size=64, seed=0,
                      icons=None, val_fraction=0.1, badge_prob=0.35):
     """Write n_images synthetic samples + labels + data.yaml to out_dir,
@@ -99,22 +125,7 @@ def generate_dataset(out_dir, n_images, class_list, *, base_path, icon_size=64, 
     rng = random.Random(seed)
 
     icons = icons or ChampionIcons(cache_dir="data/icons", size=icon_size)
-    icons_by_key = {}
-    skipped = []
-    for k in class_list:
-        try:
-            icons_by_key[k] = Image.open(icons.icon_path(k)).convert("RGBA")
-        except Exception:
-            skipped.append(k)  # icon couldn't be fetched -> champion gets NO examples
-    if skipped:
-        import logging
-
-        logging.getLogger("leaguemap.training").warning(
-            "no icon for %d champion(s); they will have NO training examples and won't be "
-            "learned: %s",
-            len(skipped),
-            skipped,
-        )
+    icons_by_key = _load_icons(icons, class_list)
     class_index = {k: i for i, k in enumerate(class_list)}
     base = Image.open(base_path).convert("RGBA")
 
@@ -128,10 +139,13 @@ def generate_dataset(out_dir, n_images, class_list, *, base_path, icon_size=64, 
 
     # Write an ABSOLUTE dataset root. Ultralytics resolves a relative `path:` against
     # the CWD (or its datasets_dir), not against this file — `path: .` made it look for
-    # `<cwd>/images` and fail. as_posix() keeps it backslash-free for the YAML.
+    # `<cwd>/images` and fail. as_posix() keeps it backslash-free for the YAML. It is read
+    # as UTF-8, which isn't Windows' default: a user folder can be called José. Quoted,
+    # because it can also be called "a #1", where YAML would take #1 for a comment.
     (out / "data.yaml").write_text(
-        f"path: {out.resolve().as_posix()}\n"
+        f"path: {json.dumps(out.resolve().as_posix(), ensure_ascii=False)}\n"
         f"train: images/train\nval: images/val\n"
-        f"nc: {len(class_list)}\nnames: {json.dumps(class_list)}\n"
+        f"nc: {len(class_list)}\nnames: {json.dumps(class_list)}\n",
+        encoding="utf-8",
     )
     return out

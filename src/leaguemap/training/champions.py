@@ -1,6 +1,8 @@
 """Champion roster: current (Data Dragon) vs what the model knows."""
 from __future__ import annotations
 
+from ..yolo import load_yolo
+
 _DDRAGON = "https://ddragon.leagueoflegends.com"
 
 
@@ -22,9 +24,7 @@ def current_champion_keys(fetch=None) -> list[str]:
 
 def model_champion_keys(model_path) -> list[str]:
     """Champion class names baked into a YOLO model."""
-    from ultralytics import YOLO
-
-    return sorted(YOLO(str(model_path)).names.values())
+    return sorted(load_yolo(model_path).names.values())
 
 
 def missing_champions(current: list[str], model: list[str]) -> list[str]:

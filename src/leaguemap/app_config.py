@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 
 DEFAULTS = {
@@ -46,6 +47,15 @@ def available_models(models_root="data/models") -> list[str]:
     )
 
 
+def listed_model(path, models) -> str:
+    """The entry of `models` for this file, or the path itself if it isn't among them.
+    A typed path can be absolute, or have backslashes, and still mean a listed file."""
+    def _key(p):
+        return os.path.normcase(os.path.abspath(p))
+
+    return next((m for m in models if _key(m) == _key(path)), str(path))
+
+
 def load_config(path) -> dict:
     """The saved config over DEFAULTS: keys an older file lacks get defaults.
     A deep copy, so the app editing a list value can never change DEFAULTS."""
@@ -63,3 +73,10 @@ def save_config(path, cfg: dict) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps({k: cfg.get(k, DEFAULTS[k]) for k in DEFAULTS}, indent=2))
+
+
+def save_model_choice(path, model_path: str) -> None:
+    """Make this the model of the next start; every other setting stays as saved."""
+    cfg = load_config(path)
+    if cfg["model_path"] != model_path:
+        save_config(path, {**cfg, "model_path": model_path})

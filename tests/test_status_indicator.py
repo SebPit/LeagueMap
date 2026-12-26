@@ -21,7 +21,7 @@ def test_status_level_waiting_is_the_default():
         "Ready — waiting for a game…",
         "Tab INTO League — it must be the front window to capture",
         "League running — click Calibrate",
-        "Calibrated ✓ — waiting for a game…",
+        "Calibrated ✓",
         "Waiting for League…",
     ]:
         assert status_level(msg) == "waiting", msg

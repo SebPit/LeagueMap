@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ..yolo import load_yolo
 from . import DEFAULT_MIN_DELTA, DEFAULT_PATIENCE
 
 # Checkpoints worth keeping after a run: the selected best, and last for resume.
@@ -44,7 +45,10 @@ def prune_checkpoints(save_dir, keep=_KEEP_CHECKPOINTS) -> int:
     removed = 0
     for pt in wdir.glob("epoch*.pt"):
         if pt.name not in keep:
-            pt.unlink()
+            try:
+                pt.unlink()
+            except OSError:  # in use, e.g. by a virus scanner: no reason to fail now
+                continue
             removed += 1
     return removed
 
@@ -60,8 +64,6 @@ def train(dataset_yaml, base_weights, *, out_dir="data/models/retrained", epochs
     built-in stopper (set min_delta=0 to disable)."""
     import os
 
-    from ultralytics import YOLO
-
     if device is None:  # GPU when present, else fall back to CPU instead of crashing
         import torch
 
@@ -73,7 +75,7 @@ def train(dataset_yaml, base_weights, *, out_dir="data/models/retrained", epochs
         # main process on Windows. Linux/WSL can parallelize safely.
         workers = 0 if os.name == "nt" else 8
 
-    model = YOLO(str(base_weights))  # warm start from the current weights
+    model = load_yolo(base_weights, out_dir)  # warm start from the current weights
 
     # Noise-aware early stop: fires (only earlier than the built-in) once fitness
     # hasn't gained >= min_delta for `patience` epochs. on_fit_epoch_end runs

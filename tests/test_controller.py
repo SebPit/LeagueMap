@@ -6,6 +6,7 @@ step the engine and push the WorldState out. Dependencies are injected so the
 loop is fully testable without Qt, a live game, or a real screen.
 """
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -370,3 +371,30 @@ def test_reordered_players_keep_engine_and_last_known_positions():
     assert ahri.is_live is False
     assert ahri.last_seen_gametime == pytest.approx(100.0)
     assert out["roster"] == [active_first, lobby, active_first]  # the UI follows each order
+
+
+def test_without_an_own_player_there_is_no_game_to_track():
+    # A replay or spectating: nobody is an enemy, so nothing could be on the map.
+    mine = load_roster()
+    replay = replace(mine, active_team=None)
+    seen = {"ws": 0, "rosters": [], "ended": 0}
+    data = [replay, replay, mine, replay, replay, replay]
+    c = make_controller(
+        reader=lambda: (300.0, data.pop(0)), frames=9,
+        on_world_state=lambda *a: seen.update(ws=seen["ws"] + 1),
+        on_roster=seen["rosters"].append,
+    )
+    c.game_end_ticks = 2
+    c.on_game_ended = lambda: seen.update(ended=seen["ended"] + 1)
+
+    c.tick()
+    c.tick()
+    assert c.no_own_player and not c.in_game
+    assert seen == {"ws": 0, "rosters": [], "ended": 0}  # the map stays closed
+    c.tick()  # a game of his own (the API may name him late)
+    assert not c.no_own_player and c.in_game
+    assert seen["ws"] == 1 and seen["rosters"] == [mine]
+    for _ in range(3):
+        c.tick()
+    assert c.no_own_player and not c.in_game
+    assert seen["ws"] == 1 and seen["ended"] == 1

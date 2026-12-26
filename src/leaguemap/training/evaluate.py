@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ..yolo import load_yolo
 from .synth import generate_dataset
 
 
@@ -107,9 +108,7 @@ def load_samples(dataset_dir, class_list, img_size: int = 256):
 def evaluate_model(model_path, samples, *, conf: float = 0.25, radius: float = 10.0,
                    device=None, batch: int = 64) -> dict:
     """Aggregate match counts for one model over (image, gt) samples."""
-    from ultralytics import YOLO
-
-    model = YOLO(str(model_path))
+    model = load_yolo(model_path)
     totals = {"tp": 0, "fn": 0, "fp": 0, "loc_errors": []}
     for start in range(0, len(samples), batch):
         chunk = samples[start : start + batch]

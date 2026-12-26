@@ -67,14 +67,17 @@ def format_age(age_seconds: float) -> str:
     return f"{s // 60}m {s % 60:02d}s"
 
 
+def shown_sightings(world_state, tracked_keys, max_age: float) -> list:
+    """What the map shows of a WorldState: the tracked, non-expired champions."""
+    return [s for s in world_state.tracked(tracked_keys).values() if s.age_seconds <= max_age]
+
+
 def build_render_items(
     world_state, mapper, tracked_keys, max_age: float, heading_mode: str = DEFAULT_HEADING_MODE
 ) -> list[RenderItem]:
     """Drawable items for the tracked, non-expired champions of a WorldState."""
     items: list[RenderItem] = []
-    for key, s in world_state.tracked(tracked_keys).items():
-        if s.age_seconds > max_age:
-            continue
+    for s in shown_sightings(world_state, tracked_keys, max_age):
         # Always fully visible — recency is conveyed by the timer, not by fading.
         # Last-seen positions are the headline info, so they stay bright.
         map_px = mapper.to_image(s.world_xy)

@@ -64,9 +64,11 @@ def main(argv=None) -> int:
 
 
 def _show_startup_error(exc: Exception) -> None:
+    # First of all: after an installation that stopped halfway, PySide6 can be missing.
+    get_logger("app").error("LeagueMap could not start", exc_info=exc)
+
     from PySide6.QtWidgets import QApplication, QMessageBox
 
-    get_logger("app").error("LeagueMap could not start", exc_info=exc)
     _qt = QApplication.instance() or QApplication([])  # a message box needs one
     QMessageBox.critical(
         None,

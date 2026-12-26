@@ -53,6 +53,12 @@ class Controller:
         self.max_age = 60.0
         self._in_game = False
         self._missing_ticks = 0
+        self.no_own_player = False  # the last tick found a replay, or a game being watched
+
+    @property
+    def in_game(self) -> bool:
+        """The last tick found a game. Not true any more while its end is debounced."""
+        return self._in_game and self._missing_ticks == 0
 
     def set_geometry(self, geometry) -> None:
         """Apply a (re)calibration; the engine rebuilds on the next tick."""
@@ -71,16 +77,10 @@ class Controller:
         if self.geometry is None:
             return  # not calibrated yet
         data = self.read_game()
-        if data is None:
-            # Debounce: only declare the game over after several no-game ticks,
-            # so a transient 2999 blip doesn't wipe the roster/selection.
-            self._missing_ticks += 1
-            if self._in_game and self._missing_ticks >= self.game_end_ticks:
-                self._in_game = False
-                self._engine = None
-                self._players = None  # force a fresh rebuild + roster refresh next game
-                self._roster_keys = None
-                self.on_game_ended()
+        # Without an own player nobody is an enemy or an ally, so nothing could be shown.
+        self.no_own_player = data is not None and not data[1].active_team
+        if data is None or self.no_own_player:
+            self.no_game()
             return
 
         self._missing_ticks = 0
@@ -111,6 +111,18 @@ class Controller:
         ws = self._engine.step(game_time, roster_keys=set(keys), dead_keys=dead_keys)
         if ws is not None:
             self.on_world_state(ws, self.tracked_keys, self.max_age)
+
+    def no_game(self) -> None:
+        """One tick without a game. The worker also reports one while League is closed."""
+        # Debounce: only declare the game over after several no-game ticks,
+        # so a transient 2999 blip doesn't wipe the roster/selection.
+        self._missing_ticks += 1
+        if self._in_game and self._missing_ticks >= self.game_end_ticks:
+            self._in_game = False
+            self._engine = None
+            self._players = None  # force a fresh rebuild + roster refresh next game
+            self._roster_keys = None
+            self.on_game_ended()
 
     def _adopt_roster(self, roster, keys: tuple[str, ...]) -> None:
         """Make this roster's champions current: roster mask, default tracking, UI."""

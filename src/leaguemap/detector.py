@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from .logsetup import get_logger
+from .yolo import load_yolo
 
 
 @dataclass(frozen=True)
@@ -51,9 +52,7 @@ class Detector:
     """Wraps an Ultralytics YOLO minimap detector (torch imported lazily)."""
 
     def __init__(self, model_path, conf: float = 0.25, device=None) -> None:
-        from ultralytics import YOLO
-
-        self.model = YOLO(str(model_path))
+        self.model = load_yolo(model_path)
         self.conf = conf
         if device is None:
             # Pin the device explicitly: GPU when present. Leaving it None would
@@ -72,7 +71,7 @@ class Detector:
                 self.detect(np.zeros((256, 256, 3), dtype=np.uint8))
             except Exception as exc:
                 get_logger("detector").warning("GPU can't run the model, using the CPU: %s", exc)
-                self.model = YOLO(str(model_path))  # drop what is left on the GPU
+                self.model = load_yolo(model_path)  # drop what is left on the GPU
                 self.device = "cpu"
 
     def detect(self, image_bgr, allowed_keys=None) -> list[RawDetection]:

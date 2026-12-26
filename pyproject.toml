@@ -1,6 +1,6 @@
 [project]
 name = "leaguemap"
-version = "0.1.0"
+version = "0.1.1"
 description = "Reads your own League of Legends minimap and shows last-seen champion positions in a separate window, with optional voice callouts."
 readme = "README.md"
 requires-python = ">=3.11"
